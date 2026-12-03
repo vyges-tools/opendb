@@ -89,6 +89,33 @@ fn require_coloured_refuses_an_uncoloured_shape_and_passes_a_coloured_design() {
     assert_eq!(rc, 0, "{err}");
 }
 
+// The log: each finding is an event on stderr with its layer and net, causes before effects (the
+// uncoloured pin box before the pre-coloured shape that disagrees with its track), and a closing
+// event; the report on stdout is the same with the log off.
+#[test]
+fn color_masks_logs_each_finding_in_debug_order() {
+    let (odb, out) = (design("log", false), tmp("log.col.odb"));
+    let go = |level: &str| {
+        Command::new(env!("CARGO_BIN_EXE_vyges-opendb"))
+            .args(["color-masks", "--input", s(&odb), "--output", s(&out)])
+            .env("VYGES_LOG_FORMAT", "json")
+            .env("VYGES_LOG", level)
+            .output()
+            .unwrap()
+    };
+    let (on, off) = (go("info"), go("error"));
+    let log = String::from_utf8_lossy(&on.stderr).into_owned();
+    let events: Vec<serde_json::Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let mask: Vec<&serde_json::Value> = events.iter().filter(|e| e["code"].as_str().is_some_and(|c| c.starts_with("ODB-MASK-"))).collect();
+    let at = |code: &str| mask.iter().position(|e| e["code"] == code).unwrap_or_else(|| panic!("{code}: {log}"));
+    assert!(at("ODB-MASK-UNCOLOURED") < at("ODB-MASK-PRECOLOURED-MISMATCH"), "{log}");
+    assert_eq!(at("ODB-MASK-DONE"), mask.len() - 1, "{log}");
+    assert_eq!(mask[at("ODB-MASK-UNCOLOURED")]["objects"][0], "layer:M1", "{log}");
+    let report: serde_json::Value = serde_json::from_slice(&on.stdout).unwrap();
+    assert_eq!(report["findings"].as_array().unwrap().len(), mask.len() - 1, "one event per finding: {log}");
+    assert_eq!(on.stdout, off.stdout);
+}
+
 // Rule (tapeout): a layout uses only the allowed pairs. Listing every pair the layout holds
 // passes; leaving one out is refused, exit 3, the pair named.
 #[test]

@@ -2440,6 +2440,10 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
         cell_masks.push(serde_json::json!({"lef": lef, "boxes_set": set, "unmatched": unmatched}));
     }
     let rep = vyges_opendb::masks::colour_masks(&mut db, &opts)?;
+    // the log on stderr, causes before effects; the report keeps its own order
+    for e in vyges_opendb::masks_log::events(&rep) {
+        vyges_events::emit(&e);
+    }
     for l in &rep.layers {
         for (kind, n) in l.rules.iter().flat_map(|r| r.not_checked.iter()) {
             diag!("color-masks: {}: {n} {kind} rule(s) stated, not checked", l.name);

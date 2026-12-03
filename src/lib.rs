@@ -60,6 +60,7 @@ pub mod masks_forbidden;
 pub mod masks_sep;
 pub mod masks_check;
 pub mod masks_geom;
+pub mod masks_log;
 pub mod masks_balance;
 pub mod prl_two_sides;
 #[cfg(unix)]
