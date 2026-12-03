@@ -761,8 +761,7 @@ fn check_metal_end_of_line_ext_helper(
 pub const RULE_EOL_SPACING: &str = "SPACING ENDOFLINE SAMEMASK";
 
 /// How the WITHIN of a SAMEMASK end-of-line rule is read. The default is [`EolWithin::AsWritten`]:
-/// a divergence from the reference by decision (drt divergence register D8; the foundry kit's
-/// SAMEMASK end-of-line rules state the lateral window on purpose). [`EolWithin::Reference`]
+/// a divergence from the reference by decision (drt divergence register D8). [`EolWithin::Reference`]
 /// stays for correlation against the unpatched reference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EolWithin {
@@ -1430,7 +1429,7 @@ mod tests {
     }
 
     /// Rule (drt `hasEol_getQueryBox` / `_check` / `_endToEndHelper` / `_helper`; drt divergence
-    /// register D8, confirmed by the foundry for its SAMEMASK end-of-line rules): WITHIN is the
+    /// register D8): WITHIN is the
     /// rule's APPLICABILITY WINDOW, never a geometric widening of the line end. It decides only
     /// which facing edges the rule applies to: those running past the end, sideways, by less than
     /// WITHIN. The distance held to SPACING is measured straight out from the end itself (no

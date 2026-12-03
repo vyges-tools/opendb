@@ -444,13 +444,13 @@ mod tests {
     #[test]
     fn a_shape_in_between_shields() {
         let s = vec![sh("a", [0, 0, 1000, 20]), sh("b", [0, 60, 1000, 80]), sh("c", [0, 120, 1000, 140])];
-        assert_eq!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 1000)]), vec![(0, 1, 6), (1, 2, 6)]);
+        assert_eq!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 900)]), vec![(0, 1, 6), (1, 2, 6)]);
         // a shorter middle wire leaves part of the outer edges in view
         let s = vec![sh("a", [0, 0, 1000, 20]), sh("b", [0, 60, 400, 80]), sh("c", [0, 120, 1000, 140])];
-        assert_eq!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 1000)]), vec![(0, 1, 6), (0, 2, 6), (1, 2, 6)]);
+        assert_eq!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 900)]), vec![(0, 1, 6), (0, 2, 6), (1, 2, 6)]);
         // the shielding holds within one step of the outward scan too (gaps 10 and 30)
         let s = vec![sh("a", [0, 0, 1000, 20]), sh("b", [0, 30, 1000, 40]), sh("c", [0, 50, 1000, 60])];
-        assert_eq!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 1000)]), vec![(0, 1, 6), (1, 2, 6)]);
+        assert_eq!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 900)]), vec![(0, 1, 6), (1, 2, 6)]);
     }
 
     /// Rule: major edges are long sides, minor edges are ends. Two wires end to end on one track
@@ -475,8 +475,8 @@ mod tests {
     #[test]
     fn a_square_is_major_and_minor() {
         let s = vec![sh("a", [0, 0, 20, 20]), sh("b", [60, 0, 80, 20])];
-        assert_eq!(separator_pairs(&s, &[band(3, SepEdges::Major, 0, 80)]), vec![(0, 1, 3)]);
-        assert_eq!(separator_pairs(&s, &[band(5, SepEdges::Minor, 0, 80)]), vec![(0, 1, 5)]);
+        assert_eq!(separator_pairs(&s, &[band(3, SepEdges::Major, 0, 100)]), vec![(0, 1, 3)]);
+        assert_eq!(separator_pairs(&s, &[band(5, SepEdges::Minor, 0, 100)]), vec![(0, 1, 5)]);
     }
 
     /// Rule: shapes at one gap do not shield each other: a wire and its own via pad, flush on
@@ -493,16 +493,16 @@ mod tests {
     fn notend_drops_line_ends() {
         let ne = SepEdges::NotEnd { eol_max: 30, adj_min: 10 };
         let ends = vec![sh("a", [0, 0, 400, 20]), sh("b", [440, 0, 840, 20])];
-        assert!(separator_pairs(&ends, &[band(2, ne, 0, 62)]).is_empty());
+        assert!(separator_pairs(&ends, &[band(2, ne, 0, 90)]).is_empty());
         // the same gap between long sides is a pair
         let sides = vec![sh("a", [0, 0, 400, 20]), sh("b", [0, 60, 400, 80])];
-        assert_eq!(separator_pairs(&sides, &[band(2, ne, 0, 62)]), vec![(0, 1, 2)]);
+        assert_eq!(separator_pairs(&sides, &[band(2, ne, 0, 90)]), vec![(0, 1, 2)]);
         // an end that its own net's metal continues (a jog up along the same line) is no
         // longer a line end: it is part of a long edge
         let v = vec![sh("a", [0, 0, 400, 20]), sh("b", [440, 0, 460, 200])];
-        assert!(separator_pairs(&v, &[band(2, ne, 0, 62)]).is_empty());
+        assert!(separator_pairs(&v, &[band(2, ne, 0, 90)]).is_empty());
         let jog = vec![sh("a", [0, 0, 400, 20]), sh("a", [380, 0, 400, 200]), sh("b", [440, 0, 460, 200])];
-        assert_eq!(separator_pairs(&jog, &[band(2, ne, 0, 62)]), vec![(0, 2, 2), (1, 2, 2)]);
+        assert_eq!(separator_pairs(&jog, &[band(2, ne, 0, 90)]), vec![(0, 2, 2), (1, 2, 2)]);
     }
 
     /// Rule: a side covered by its own polygon is not an edge; touching shapes of one net never
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn a_pair_carries_each_band_it_meets() {
         let s = vec![sh("a", [0, 0, 1000, 20]), sh("b", [0, 70, 1000, 90])];
-        let p = separator_pairs(&s, &[band(3, SepEdges::Major, 0, 80), band(6, SepEdges::Any, 0, 1000)]);
+        let p = separator_pairs(&s, &[band(3, SepEdges::Major, 0, 100), band(6, SepEdges::Any, 0, 900)]);
         assert_eq!(p, vec![(0, 1, 3), (0, 1, 6)]);
     }
 
@@ -528,15 +528,15 @@ mod tests {
         let mut s = vec![sh("a", [0, 0, 1000, 20]), sh("p", [0, 60, 1000, 80]), sh("c", [0, 120, 1000, 140])];
         s[1].fixed = true;
         s[1].mask = 0;
-        assert!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 1000)]).is_empty());
+        assert!(separator_pairs(&s, &[band(6, SepEdges::Any, 0, 900)]).is_empty());
     }
 
     #[test]
     fn parse_forms() {
-        let (l, s) = Separator::parse("M2:2,notend,0,62,eolmax=80,adjmin=20").unwrap();
-        assert_eq!((l.as_str(), s), ("M2", band(2, SepEdges::NotEnd { eol_max: 80, adj_min: 20 }, 0, 62)));
-        assert_eq!(Separator::parse("M2:4,major,500,2500").unwrap().1, band(4, SepEdges::Major, 500, 2500));
-        for bad in ["M2:2,notend,0,62", "M2:2,major,62,62", "M2:2,wide,0,62", "M2:x,any,0,1", ":1,any,0,1", "M2:1,any,0,1,eolmax=3"] {
+        let (l, s) = Separator::parse("M2:2,notend,0,90,eolmax=100,adjmin=30").unwrap();
+        assert_eq!((l.as_str(), s), ("M2", band(2, SepEdges::NotEnd { eol_max: 100, adj_min: 30 }, 0, 90)));
+        assert_eq!(Separator::parse("M2:4,major,600,1800").unwrap().1, band(4, SepEdges::Major, 600, 1800));
+        for bad in ["M2:2,notend,0,90", "M2:2,major,90,90", "M2:2,wide,0,90", "M2:x,any,0,1", ":1,any,0,1", "M2:1,any,0,1,eolmax=3"] {
             assert!(Separator::parse(bad).is_err(), "{bad}");
         }
     }

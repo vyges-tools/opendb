@@ -1624,26 +1624,26 @@ mod tests {
     }
 
     /// Rule (a patch takes its own shape's mask): a RECT record is offset from the path's point
-    /// and need not cover it. Geometry from a routed block: the net's wire on one track ends at
-    /// (55680, 16976); a patch RECT ( 16 48 75 80 ) from that point lies on the next track up,
+    /// and need not cover it. The net's wire on one track ends at
+    /// (5000, 1000); a patch RECT ( 20 62 90 98 ) from that point lies on the next track up,
     /// inside a wire the decomposition put on the other mask. The patch takes that wire's mask
     /// (2), not the mask of the wire holding its anchor point (1).
     #[test]
     fn a_patch_takes_the_mask_of_its_own_rectangle() {
         let recs = vec![
             WireRec::Path("M2".into()),
-            WireRec::Point(55356, 16976),
-            WireRec::Point(55680, 16976),
+            WireRec::Point(4600, 1000),
+            WireRec::Point(5000, 1000),
             WireRec::Path("M2".into()),
-            WireRec::Point(55608, 17040),
-            WireRec::Point(55860, 17040),
+            WireRec::Point(4940, 1080),
+            WireRec::Point(5300, 1080),
             WireRec::Path("M2".into()),
-            WireRec::Point(55680, 16976),
-            WireRec::Rect(16, 48, 75, 80),
+            WireRec::Point(5000, 1000),
+            WireRec::Rect(20, 62, 90, 98),
         ];
         let state = vec![WireMaskState::default(); recs.len()];
         // the decomposition's placement: lower track on mask 1, upper track and the patch on 2
-        let placed = [([55340, 16960, 55696, 16992], 1u8), ([55592, 17024, 55876, 17056], 2), ([55696, 17024, 55755, 17056], 2)];
+        let placed = [([4582, 982, 5018, 1018], 1u8), ([4922, 1062, 5318, 1098], 2), ([5020, 1062, 5090, 1098], 2)];
         let at = |l: &str, (x, y): (i32, i32)| -> Option<u8> {
             (l == "M2").then(|| placed.iter().find(|(r, _)| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3]).map(|t| t.1)).flatten()
         };

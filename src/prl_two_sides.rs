@@ -373,7 +373,7 @@ mod tests {
         Cut { net: net.into(), rect: [x, y, x + 40, y + 40] }
     }
 
-    /// The grammar: the kit's form and the figure's keyword read; anything else does not parse.
+    /// The grammar: the PRL form and the figure's keyword read; anything else does not parse.
     #[test]
     fn statements_are_checked_or_named() {
         let (r, nc) = read_property(

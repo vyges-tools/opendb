@@ -664,8 +664,8 @@ mod tests {
             .collect()
     }
 
-    /// The grammar (LEF/DEF 5.8, Layer (Cut), EOL Enclosure Rule), in its written order: the kit's
-    /// four forms read as checked rules; every unmodelled clause is named, also when it follows a
+    /// The grammar (LEF/DEF 5.8, Layer (Cut), EOL Enclosure Rule), in its written order: four
+    /// forms read as checked rules; every unmodelled clause is named, also when it follows a
     /// part that parses; anything out of order or short does not parse.
     #[test]
     fn statements_are_checked_or_named() {

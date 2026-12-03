@@ -978,8 +978,8 @@ mod tests {
         assert_eq!(xs, vec![(0, 100), (50, 150), (100, 200), (130, 230)]);
         let t = r.over(&Rect { x0: 0, y0: 0, x1: 230, y1: 80 });
         assert!(t.windows.iter().all(|w| (w.y0, w.y1) == (0, 80)));
-        assert_eq!(BalanceRule::parse("M2:25000,2500,0.22,0.78").unwrap().1, BalanceRule { window: 25000, step: 2500, lo_ppm: 220_000, hi_ppm: 780_000 });
-        for bad in ["M2:25000,2500,0.8,0.2", "M2:100,200,0.2,0.8", "M2:100,50,1.2,0.8", "M2:100,50,0.2", "M2:100,50,0.1234567,0.8", "M2:0,0,0,1"] {
+        assert_eq!(BalanceRule::parse("M2:20000,4000,0.3,0.7").unwrap().1, BalanceRule { window: 20000, step: 4000, lo_ppm: 300_000, hi_ppm: 700_000 });
+        for bad in ["M2:20000,4000,0.7,0.3", "M2:100,200,0.3,0.7", "M2:100,50,1.2,0.7", "M2:100,50,0.3", "M2:100,50,0.1234567,0.7", "M2:0,0,0,1"] {
             assert!(BalanceRule::parse(bad).is_err(), "{bad}");
         }
     }
@@ -1098,45 +1098,45 @@ mod tests {
 
     // ---- line-end windows -------------------------------------------------------------------
 
-    /// The deck's M2 same-mask line-end-to-line-end window and its plain line-end window
-    /// (generic values here, DBU = 1 nm): end edge no longer than 80, neighbours at least 20.
-    const S3: EolWindow = EolWindow { space: 80, eol_max: 80, adj_min: 20, ext: 32, to_eol: true, len_lt: None, len_ge: None };
-    const S4: EolWindow = EolWindow { space: 70, eol_max: 80, adj_min: 20, ext: 70, to_eol: false, len_lt: None, len_ge: None };
+    /// A same-mask line-end-to-line-end window and a plain line-end window (values made up for
+    /// the tests): end edge no longer than 100, neighbours at least 30.
+    const S3: EolWindow = EolWindow { space: 90, eol_max: 100, adj_min: 30, ext: 40, to_eol: true, len_lt: None, len_ge: None };
+    const S4: EolWindow = EolWindow { space: 85, eol_max: 100, adj_min: 30, ext: 75, to_eol: false, len_lt: None, len_ge: None };
 
-    /// The counterexample a decomposed layout left on M2: two 32-wide wires on adjacent tracks
-    /// (pitch 64), a's right end at x 5075 (y 7424..7456) and b's left end at x 5143
-    /// (y 7360..7392), both on one mask. 68 apart along the track and 32 across: corner to
-    /// corner ~75, clear of a 66 same-mask spacing, so no spacing pair splits them.
+    /// Two 36-wide wires on adjacent tracks (pitch 80), a's right end at x 3000 (y 1000..1036) and
+    /// b's left end at x 3078 (y 920..956), both on one mask. 78 apart along the track and 44
+    /// across: corner to corner ~90, clear of an 80 same-mask spacing, so no spacing pair splits
+    /// them.
     fn counterexample(b_dx: i32, b_dy: i32) -> Vec<MaskShape> {
-        vec![sh("a", [4000, 7424, 5075, 7456], 1), sh("b", [5143 + b_dx, 7360 + b_dy, 6200 + b_dx, 7392 + b_dy], 1)]
+        vec![sh("a", [2000, 1000, 3000, 1036], 1), sh("b", [3078 + b_dx, 920 + b_dy, 4100 + b_dx, 956 + b_dy], 1)]
     }
 
-    /// Rule (deck line-end-to-line-end window): a line end's window reaches `space` outward,
+    /// Rule (line-end-to-line-end window): a line end's window reaches `space` outward,
     /// widened by `ext` along the edge; another line end facing it, itself widened by `ext`,
-    /// inside that window breaks the rule on one mask. Here a's end widened is y 7392..7488 and
-    /// b's is 7328..7424: they overlap by 32, 68 < 80 apart, so a and b must take opposite masks.
+    /// inside that window breaks the rule on one mask. Here a's end widened is y 960..1076 and
+    /// b's is 880..996: they overlap by 36, 78 < 90 apart, so a and b must take opposite masks.
     #[test]
     fn the_m2_line_end_counterexample_is_a_hard_pair() {
         let s = counterexample(0, 0);
-        assert!(crate::masks::conflict_edges(&s, 66).is_empty(), "plain spacing does not see it");
+        assert!(crate::masks::conflict_edges(&s, 80).is_empty(), "plain spacing does not see it");
         assert_eq!(eol_pairs(&s, &[S3]), vec![(0, 1)]);
         assert_eq!(eol_pairs(&s, &[S4]), vec![(0, 1)], "b's end lies in a's widened window too");
         let d = decompose(&s, &eol_pairs(&s, &[S3, S4]), &[false, false]);
         assert_eq!(masks(&d), vec![1, 2]);
         // the windows are open: at exactly `space` apart nothing is broken
-        assert!(eol_pairs(&counterexample(12, 0), &[S3]).is_empty(), "80 apart");
-        assert_eq!(eol_pairs(&counterexample(11, 0), &[S3]), vec![(0, 1)], "79 apart");
-        // one more track down, the widened ends no longer overlap (7264..7360 vs 7392..7488)
-        assert!(eol_pairs(&counterexample(0, -64), &[S3]).is_empty());
-        // the widened ends just touching (b's widened top at 7392): no overlap along the edge
-        assert!(eol_pairs(&counterexample(0, -32), &[S3]).is_empty());
-        assert_eq!(eol_pairs(&counterexample(0, -31), &[S3]), vec![(0, 1)]);
+        assert!(eol_pairs(&counterexample(12, 0), &[S3]).is_empty(), "90 apart");
+        assert_eq!(eol_pairs(&counterexample(11, 0), &[S3]), vec![(0, 1)], "89 apart");
+        // one more track down, the widened ends no longer overlap (800..916 vs 960..1076)
+        assert!(eol_pairs(&counterexample(0, -80), &[S3]).is_empty());
+        // the widened ends just touching (b's widened top at 960): no overlap along the edge
+        assert!(eol_pairs(&counterexample(0, -36), &[S3]).is_empty());
+        assert_eq!(eol_pairs(&counterexample(0, -35), &[S3]), vec![(0, 1)]);
         // the pair names the shape that holds the end (a frozen polygon's constraint lands on
         // the shape that is close), not the polygon's first shape
-        let split = vec![sh("a", [4000, 7424, 4500, 7456], 1), sh("a", [4500, 7424, 5075, 7456], 1), sh("b", [5143, 7360, 6200, 7392], 1)];
+        let split = vec![sh("a", [2000, 1000, 2500, 1036], 1), sh("a", [2500, 1000, 3000, 1036], 1), sh("b", [3078, 920, 4100, 956], 1)];
         assert_eq!(eol_pairs(&split, &[S3]), vec![(1, 2)]);
         // ends that point the same way do not face
-        let same_way = vec![sh("a", [4000, 7424, 5075, 7456], 1), sh("b", [4100, 7360, 5143, 7392], 1)];
+        let same_way = vec![sh("a", [2000, 1000, 3000, 1036], 1), sh("b", [2100, 920, 3078, 956], 1)];
         assert!(eol_pairs(&same_way, &[S3]).is_empty());
     }
 
@@ -1146,31 +1146,31 @@ mod tests {
     /// neighbour shorter than `adj_min` disqualifies it.
     #[test]
     fn only_line_ends_of_the_merged_polygon_open_a_window() {
-        let wide = vec![sh("a", [4000, 7400, 5075, 7481], 1), sh("b", [5143, 7360, 6200, 7392], 1)];
-        assert!(eol_pairs(&wide, &[S3]).is_empty(), "a's end is 81 long");
+        let wide = vec![sh("a", [2000, 970, 3000, 1071], 1), sh("b", [3078, 920, 4100, 956], 1)];
+        assert!(eol_pairs(&wide, &[S3]).is_empty(), "a's end is 101 long");
         let mut stub = counterexample(0, 0);
-        stub.push(sh("a", [5043, 7424, 5075, 7600], 1));
-        assert!(eol_pairs(&stub, &[S3]).is_empty(), "a's right edge is now 176 long");
+        stub.push(sh("a", [2964, 1000, 3000, 1200], 1));
+        assert!(eol_pairs(&stub, &[S3]).is_empty(), "a's right edge is now 200 long");
         // the stub is part of a's polygon: the pair (if any) never joins a to itself
         assert!(eol_pairs(&stub, &[S4]).iter().all(|&(i, j)| (i, j) != (0, 2)));
-        let short = vec![sh("a", [5056, 7424, 5075, 7456], 1), sh("b", [5143, 7360, 6200, 7392], 1)];
-        assert!(eol_pairs(&short, &[S3]).is_empty(), "a's neighbours are 19 long");
-        let lt = EolWindow { len_lt: Some(32), ..S3 };
-        assert!(eol_pairs(&counterexample(0, 0), &[lt]).is_empty(), "both ends are 32, not < 32");
-        let ge = EolWindow { len_ge: Some(32), ..S3 };
+        let short = vec![sh("a", [2971, 1000, 3000, 1036], 1), sh("b", [3078, 920, 4100, 956], 1)];
+        assert!(eol_pairs(&short, &[S3]).is_empty(), "a's neighbours are 29 long");
+        let lt = EolWindow { len_lt: Some(36), ..S3 };
+        assert!(eol_pairs(&counterexample(0, 0), &[lt]).is_empty(), "both ends are 36, not < 36");
+        let ge = EolWindow { len_ge: Some(36), ..S3 };
         assert_eq!(eol_pairs(&counterexample(0, 0), &[ge]), vec![(0, 1)]);
     }
 
     /// Rule (plain line-end window): any shape of the layer in the open window, not only a line
-    /// end. A wide wire (no line end of its own) 50 beyond a's end and 40 across is in S4's window
-    /// (reach 70, widened 70), not in S3's (it needs a facing end).
+    /// end. A wide wire (no line end of its own) 50 beyond a's end and 50 across is in S4's window
+    /// (reach 85, widened 75), not in S3's (it needs a facing end).
     #[test]
     fn a_plain_window_takes_any_shape() {
-        let s = vec![sh("a", [4000, 7424, 5075, 7456], 1), sh("w", [5125, 7200, 5300, 7384], 1)];
+        let s = vec![sh("a", [2000, 1000, 3000, 1036], 1), sh("w", [3050, 750, 3200, 950], 1)];
         assert!(eol_pairs(&s, &[S3]).is_empty());
         assert_eq!(eol_pairs(&s, &[S4]), vec![(0, 1)]);
         // past the reach
-        let far = vec![sh("a", [4000, 7424, 5075, 7456], 1), sh("w", [5145, 7200, 5300, 7384], 1)];
+        let far = vec![sh("a", [2000, 1000, 3000, 1036], 1), sh("w", [3085, 750, 3200, 950], 1)];
         assert!(eol_pairs(&far, &[S4]).is_empty());
     }
 
@@ -1178,10 +1178,10 @@ mod tests {
     /// `adj_min` long, is a line end.
     #[test]
     fn a_line_end_at_the_limits_is_one() {
-        let at_max = vec![sh("a", [4000, 7400, 5075, 7480], 1), sh("b", [5143, 7360, 6200, 7392], 1)];
-        assert_eq!(eol_pairs(&at_max, &[S3]), vec![(0, 1)], "a's end is 80 long");
-        let at_adj = vec![sh("a", [5055, 7424, 5075, 7456], 1), sh("b", [5143, 7360, 6200, 7392], 1)];
-        assert_eq!(eol_pairs(&at_adj, &[S3]), vec![(0, 1)], "a's neighbours are 20 long");
+        let at_max = vec![sh("a", [2000, 970, 3000, 1070], 1), sh("b", [3078, 920, 4100, 956], 1)];
+        assert_eq!(eol_pairs(&at_max, &[S3]), vec![(0, 1)], "a's end is 100 long");
+        let at_adj = vec![sh("a", [2970, 1000, 3000, 1036], 1), sh("b", [3078, 920, 4100, 956], 1)];
+        assert_eq!(eol_pairs(&at_adj, &[S3]), vec![(0, 1)], "a's neighbours are 30 long");
     }
 
     /// The same counterexample on a vertical layer (x and y exchanged): the window and the
@@ -1193,11 +1193,11 @@ mod tests {
         };
         assert_eq!(eol_pairs(&t(counterexample(0, 0)), &[S3]), vec![(0, 1)]);
         assert_eq!(eol_pairs(&t(counterexample(0, 0)), &[S4]), vec![(0, 1)]);
-        assert!(eol_pairs(&t(counterexample(0, -32)), &[S3]).is_empty());
-        assert_eq!(eol_pairs(&t(counterexample(0, -31)), &[S3]), vec![(0, 1)]);
+        assert!(eol_pairs(&t(counterexample(0, -36)), &[S3]).is_empty());
+        assert_eq!(eol_pairs(&t(counterexample(0, -35)), &[S3]), vec![(0, 1)]);
         // S4's window widened along the edge: w sits beside a's end, past it by 50 and 60 to the
-        // side of the edge (inside ext 70, outside a window not widened)
-        let side = vec![sh("a", [4000, 7424, 5075, 7456], 1), sh("w", [5125, 7516, 5300, 7600], 1)];
+        // side of the edge (inside ext 75, outside a window not widened)
+        let side = vec![sh("a", [2000, 1000, 3000, 1036], 1), sh("w", [3050, 1096, 3200, 1200], 1)];
         assert_eq!(eol_pairs(&t(side.clone()), &[S4]), vec![(0, 1)]);
         assert_eq!(eol_pairs(&side, &[S4]), vec![(0, 1)]);
     }
@@ -1207,31 +1207,31 @@ mod tests {
     #[test]
     fn line_ends_are_of_the_union_of_overlapping_shapes() {
         let r = |x0, y0, x1, y1| Rect { x0, y0, x1, y1 };
-        let ends = line_ends(&[r(4000, 7424, 5075, 7456), r(5000, 7424, 5075, 7456)], &S3);
+        let ends = line_ends(&[r(2000, 1000, 3000, 1036), r(2900, 1000, 3000, 1036)], &S3);
         assert_eq!(ends.len(), 2, "{ends:?}");
-        assert!(ends.iter().any(|e| e.a.0 == 5075 && e.b.0 == 5075));
-        // a landing wider than the wire: the wire's end is gone, the landing's is 40 + its sides
-        let ends = line_ends(&[r(4000, 7424, 5075, 7456), r(5035, 7416, 5075, 7464)], &S3);
-        assert!(ends.iter().all(|e| e.a.0 != 5075 || e.len() == 48), "{ends:?}");
+        assert!(ends.iter().any(|e| e.a.0 == 3000 && e.b.0 == 3000));
+        // a landing wider than the wire: the wire's end is gone, the landing's is 56 long
+        let ends = line_ends(&[r(2000, 1000, 3000, 1036), r(2955, 990, 3000, 1046)], &S3);
+        assert!(ends.iter().all(|e| e.a.0 != 3000 || e.len() == 56), "{ends:?}");
     }
 
     /// A polygon's own line ends never constrain it: a U of one net whose shorter prong's end
     /// window holds the longer prong is one piece of metal, not a pair.
     #[test]
     fn a_polygons_own_ends_are_no_pair() {
-        let u = vec![sh("c", [0, 0, 1050, 32], 1), sh("c", [0, 96, 1000, 128], 1), sh("c", [0, 0, 32, 128], 1)];
+        let u = vec![sh("c", [0, 0, 1050, 36], 1), sh("c", [0, 100, 1000, 136], 1), sh("c", [0, 0, 36, 136], 1)];
         assert!(eol_pairs(&u, &[S4]).is_empty());
         // the same prongs as two nets are a pair
-        let two = vec![sh("c", [0, 0, 1050, 32], 1), sh("d", [100, 96, 1000, 128], 1)];
+        let two = vec![sh("c", [0, 0, 1050, 36], 1), sh("d", [100, 100, 1000, 136], 1)];
         assert_eq!(eol_pairs(&two, &[S4]), vec![(0, 1)]);
     }
 
     #[test]
     fn an_eol_window_parses_from_its_spec() {
-        assert_eq!(EolWindow::parse("M2:80,80,20,32,toeol"), Ok(("M2".to_string(), S3)));
-        assert_eq!(EolWindow::parse("M1:70,80,20,16,lenlt=42").unwrap().1, EolWindow { space: 70, ext: 16, to_eol: false, len_lt: Some(42), ..S3 });
-        assert_eq!(EolWindow::parse("M1:67,80,20,16,lenge=42").unwrap().1.len_ge, Some(42));
-        for bad in ["M2", "M2:80,80,20", "M2:80,80,20,x", ":80,80,20,32", "M2:0,80,20,32", "M2:80,80,20,32,both"] {
+        assert_eq!(EolWindow::parse("M2:90,100,30,40,toeol"), Ok(("M2".to_string(), S3)));
+        assert_eq!(EolWindow::parse("M1:85,100,30,12,lenlt=50").unwrap().1, EolWindow { space: 85, ext: 12, to_eol: false, len_lt: Some(50), ..S3 });
+        assert_eq!(EolWindow::parse("M1:80,100,30,12,lenge=50").unwrap().1.len_ge, Some(50));
+        for bad in ["M2", "M2:90,100,30", "M2:90,100,30,x", ":90,100,30,40", "M2:0,100,30,40", "M2:90,100,30,40,both"] {
             assert!(EolWindow::parse(bad).is_err(), "{bad}");
         }
     }
