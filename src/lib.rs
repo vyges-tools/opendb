@@ -337,6 +337,14 @@ pub enum DftMasterClass {
     NoEquivalent,
 }
 
+/// An instance's flags and its terminals' ids in its master's pin order ([`Db::insts_terminals`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstTerminals {
+    pub dont_touch: bool,
+    pub fixed: bool,
+    pub ids: Vec<u32>,
+}
+
 /// An instance pin as the estimator reads it ([`Db::net_iterm_places`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ITermPlace {
@@ -3387,6 +3395,22 @@ impl Db {
             .iter()
             .map(|c| ITermPlace { id: c[0] as u32, x: c[1] as i32, y: c[2] as i32, placed: c[3] != 0 })
             .collect()
+    }
+    /// For each of `insts`, in order: its do-not-touch and fixed flags and its terminals' ids in
+    /// its master's pin order (the order [`Db::master_get_m_terms`] lists them in), or `None` when
+    /// there is no such instance.
+    /// ⭐ One lookup by name per instance; [`Db::iterm_id`] costs two per terminal.
+    pub fn insts_terminals(&self, insts: &[String]) -> Vec<Option<InstTerminals>> {
+        let raw = sys::insts_iterm_ids(self.r(), insts);
+        let mut out = Vec::with_capacity(insts.len());
+        let mut k = 0;
+        while k + 1 < raw.len() {
+            let (flags, n) = (raw[k], raw[k + 1] as usize);
+            let ids = raw[k + 2..k + 2 + n].to_vec();
+            k += 2 + n;
+            out.push((flags & 4 == 0).then_some(InstTerminals { dont_touch: flags & 1 != 0, fixed: flags & 2 != 0, ids }));
+        }
+        out
     }
     /// `dbNet::insertBufferBeforeLoads` — odb's OWN buffer insertion, not a re-implementation: a
     /// buffer of `master` before `loads` (instance pins as `(inst, pin)`, then ports), named by
