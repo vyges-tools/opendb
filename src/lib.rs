@@ -2332,6 +2332,17 @@ impl Db {
         Ok(sys::layer_get_type(self.r(), layer)?)
     }
 
+    /// `dbBlock::getCoreAreaPolygon()`: the core outline's vertices in order (a rectangular core:
+    /// its four corners). The resizer clamps a cell into a rectilinear core's rectangles
+    /// (OpenROAD #12555).
+    pub fn core_area_polygon(&self) -> Result<Vec<(i32, i32)>> {
+        Ok(sys::block_get_core_area_polygon(self.r())?
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| (c[0], c[1]))
+            .collect())
+    }
+
     /// The die outline as a closed polygon of `(x, y)` points.
     ///
     /// ⚠️ **A rectangle reports five points**, the last repeating the first. More than five means a

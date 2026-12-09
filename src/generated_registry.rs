@@ -1279,7 +1279,7 @@ pub const UNIMPLEMENTED: &[Unimpl] = &[
     Unimpl { class: "dbBlock", field: "get_blocked_regions_for_pins", method: "getBlockedRegionsForPins", kind: "getter", ret: "const std::vector<Rect>&", hand_written: false },
     Unimpl { class: "dbBlock", field: "get_bus_delimiters", method: "getBusDelimiters", kind: "setter", ret: "void", hand_written: false },
     Unimpl { class: "dbBlock", field: "get_cc_halo_nets", method: "getCcHaloNets", kind: "setter", ret: "void", hand_written: false },
-    Unimpl { class: "dbBlock", field: "get_core_area_polygon", method: "getCoreAreaPolygon", kind: "getter", ret: "Polygon", hand_written: false },
+    Unimpl { class: "dbBlock", field: "get_core_area_polygon", method: "getCoreAreaPolygon", kind: "getter", ret: "Polygon", hand_written: true },
     Unimpl { class: "dbBlock", field: "get_data_base", method: "getDataBase", kind: "relation", ret: "dbDatabase*", hand_written: false },
     Unimpl { class: "dbBlock", field: "get_dft", method: "getDft", kind: "relation", ret: "dbDft*", hand_written: false },
     Unimpl { class: "dbBlock", field: "get_die_area_polygon", method: "getDieAreaPolygon", kind: "getter", ret: "Polygon", hand_written: false },
