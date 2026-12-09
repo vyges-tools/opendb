@@ -138,6 +138,7 @@ impl Db {
     pub fn net_get1st_b_term(&self, net: &str) -> String { sys::net_get1st_b_term(self.r(), net) }
     pub fn num_net_get_s_wires(&self, net: &str) -> usize { sys::num_net_get_s_wires(self.r(), net) }
     pub fn net_is_connected_by_abutment(&self, net: &str) -> bool { sys::net_is_connected_by_abutment(self.r(), net) }
+    pub fn net_needs_signal_routing(&self, net: &str) -> bool { sys::net_needs_signal_routing(self.r(), net) }
     pub fn net_is_i_o(&self, net: &str) -> bool { sys::net_is_i_o(self.r(), net) }
     pub fn net_is_wild_connected(&self, net: &str) -> bool { sys::net_is_wild_connected(self.r(), net) }
     pub fn net_get_gndc_calib_factor(&self, net: &str) -> f32 { sys::net_get_gndc_calib_factor(self.r(), net) }
@@ -436,6 +437,7 @@ impl Db {
     pub fn guide_is_congested(&self, net: &str, idx: usize) -> bool { sys::guide_is_congested(self.r(), net, idx) }
     pub fn guide_is_jumper(&self, net: &str, idx: usize) -> bool { sys::guide_is_jumper(self.r(), net, idx) }
     pub fn guide_is_connected_to_term(&self, net: &str, idx: usize) -> bool { sys::guide_is_connected_to_term(self.r(), net, idx) }
+    pub fn guide_is_from_detailed_route(&self, net: &str, idx: usize) -> bool { sys::guide_is_from_detailed_route(self.r(), net, idx) }
     pub fn gcell_get_block(&self) -> String { sys::gcell_get_block(self.r()) }
     pub fn gcell_get_num_grid_patterns_x(&self) -> i32 { sys::gcell_get_num_grid_patterns_x(self.r()) }
     pub fn gcell_get_num_grid_patterns_y(&self) -> i32 { sys::gcell_get_num_grid_patterns_y(self.r()) }
@@ -450,7 +452,7 @@ impl Db {
     pub fn wire_length(&self, net: &str) -> u32 { sys::wire_length(self.r(), net) }
     pub fn wire_count(&self, net: &str) -> u32 { sys::wire_count(self.r(), net) }
     pub fn wire_get_term_shape_junction_id(&self, net: &str, term_id: i32) -> u32 { sys::wire_get_term_shape_junction_id(self.r(), net, term_id) }
-    pub fn wire_get_data(&self, net: &str, n: i32) -> i32 { sys::wire_get_data(self.r(), net, n) }
+    pub fn wire_get_data(&self, net: &str, idx: i32) -> i32 { sys::wire_get_data(self.r(), net, idx) }
     pub fn fill_needs_o_p_c(&self, idx: usize) -> bool { sys::fill_needs_o_p_c(self.r(), idx) }
     pub fn fill_mask_number(&self, idx: usize) -> u32 { sys::fill_mask_number(self.r(), idx) }
     pub fn fill_get_tech_layer(&self, idx: usize) -> String { sys::fill_get_tech_layer(self.r(), idx) }
@@ -978,6 +980,8 @@ impl Db {
     pub fn cornerspacingrule_is_except_same_net(&self, layer: &str, idx: usize) -> bool { sys::cornerspacingrule_is_except_same_net(self.r(), layer, idx) }
     pub fn cornerspacingrule_is_except_same_metal(&self, layer: &str, idx: usize) -> bool { sys::cornerspacingrule_is_except_same_metal(self.r(), layer, idx) }
     pub fn cornerspacingrule_is_corner_to_corner(&self, layer: &str, idx: usize) -> bool { sys::cornerspacingrule_is_corner_to_corner(self.r(), layer, idx) }
+    pub fn cornerspacingrule_is_aligned_only(&self, layer: &str, idx: usize) -> bool { sys::cornerspacingrule_is_aligned_only(self.r(), layer, idx) }
+    pub fn cornerspacingrule_is_check_implant_group_only(&self, layer: &str, idx: usize) -> bool { sys::cornerspacingrule_is_check_implant_group_only(self.r(), layer, idx) }
     pub fn cornerspacingrule_get_type(&self, layer: &str, idx: usize) -> String { sys::cornerspacingrule_get_type(self.r(), layer, idx) }
     pub fn cornerspacingrule_get_spacing_table(&self, layer: &str, idx: usize) -> Vec<i32> { sys::cornerspacingrule_get_spacing_table(self.r(), layer, idx) }
     pub fn cornerspacingrule_get_width_table(&self, layer: &str, idx: usize) -> Vec<i32> { sys::cornerspacingrule_get_width_table(self.r(), layer, idx) }
@@ -1025,6 +1029,8 @@ impl Db {
     pub fn v54mincutrule_get_length_for_cuts_distance(&self, layer: &str, idx: usize) -> u32 { sys::v54mincutrule_get_length_for_cuts_distance(self.r(), layer, idx) }
     pub fn maxspacingrule_get_cut_class(&self, layer: &str, idx: usize) -> String { sys::maxspacingrule_get_cut_class(self.r(), layer, idx) }
     pub fn maxspacingrule_get_max_spacing(&self, layer: &str, idx: usize) -> i32 { sys::maxspacingrule_get_max_spacing(self.r(), layer, idx) }
+    pub fn maxspacingrule_get_width(&self, layer: &str, idx: usize) -> i32 { sys::maxspacingrule_get_width(self.r(), layer, idx) }
+    pub fn maxspacingrule_get_length(&self, layer: &str, idx: usize) -> i32 { sys::maxspacingrule_get_length(self.r(), layer, idx) }
     pub fn maxspacingrule_has_cut_class(&self, layer: &str, idx: usize) -> bool { sys::maxspacingrule_has_cut_class(self.r(), layer, idx) }
     pub fn twowiresforbiddenrule_get_min_spacing(&self, layer: &str, idx: usize) -> i32 { sys::twowiresforbiddenrule_get_min_spacing(self.r(), layer, idx) }
     pub fn twowiresforbiddenrule_get_max_spacing(&self, layer: &str, idx: usize) -> i32 { sys::twowiresforbiddenrule_get_max_spacing(self.r(), layer, idx) }

@@ -49,7 +49,6 @@ impl Db {
     pub fn net_set_do_not_touch(&mut self, net: &str, v: bool) -> crate::Result<()> { Ok(sys::net_set_do_not_touch(self.r(), net, v)?) }
     pub fn net_set_special(&mut self, net: &str) -> crate::Result<()> { Ok(sys::net_set_special(self.r(), net)?) }
     pub fn net_clear_special(&mut self, net: &str) -> crate::Result<()> { Ok(sys::net_clear_special(self.r(), net)?) }
-    pub fn net_set_i_oflag(&mut self, net: &str) -> crate::Result<()> { Ok(sys::net_set_i_oflag(self.r(), net)?) }
     pub fn net_set_wild_connected(&mut self, net: &str) -> crate::Result<()> { Ok(sys::net_set_wild_connected(self.r(), net)?) }
     pub fn net_clear_wild_connected(&mut self, net: &str) -> crate::Result<()> { Ok(sys::net_clear_wild_connected(self.r(), net)?) }
     pub fn net_set_gndc_calib_factor(&mut self, net: &str, gndc_calib: f32) -> crate::Result<()> { Ok(sys::net_set_gndc_calib_factor(self.r(), net, gndc_calib)?) }
@@ -154,6 +153,7 @@ impl Db {
     pub fn swire_set_wire_type(&mut self, net: &str, idx: usize, a0: &str) -> crate::Result<()> { Ok(sys::swire_set_wire_type(self.r(), net, idx, a0)?) }
     pub fn guide_set_is_jumper(&mut self, net: &str, idx: usize, jumper: bool) -> crate::Result<()> { Ok(sys::guide_set_is_jumper(self.r(), net, idx, jumper)?) }
     pub fn guide_set_is_connected_to_term(&mut self, net: &str, idx: usize, is_connected: bool) -> crate::Result<()> { Ok(sys::guide_set_is_connected_to_term(self.r(), net, idx, is_connected)?) }
+    pub fn guide_set_is_from_detailed_route(&mut self, net: &str, idx: usize, from_detailed_route: bool) -> crate::Result<()> { Ok(sys::guide_set_is_from_detailed_route(self.r(), net, idx, from_detailed_route)?) }
     pub fn gcell_set_capacity(&mut self, layer: &str, x_idx: u32, y_idx: u32, capacity: f32) -> crate::Result<()> { Ok(sys::gcell_set_capacity(self.r(), layer, x_idx, y_idx, capacity)?) }
     pub fn gcell_set_usage(&mut self, layer: &str, x_idx: u32, y_idx: u32, a3: f32) -> crate::Result<()> { Ok(sys::gcell_set_usage(self.r(), layer, x_idx, y_idx, a3)?) }
     pub fn wire_set_normalized_connectivity(&mut self, net: &str, normalized_connectivity: bool) -> crate::Result<()> { Ok(sys::wire_set_normalized_connectivity(self.r(), net, normalized_connectivity)?) }
@@ -477,6 +477,8 @@ impl Db {
     pub fn cornerspacingrule_set_except_same_net(&mut self, layer: &str, idx: usize, except_same_net: bool) -> crate::Result<()> { Ok(sys::cornerspacingrule_set_except_same_net(self.r(), layer, idx, except_same_net)?) }
     pub fn cornerspacingrule_set_except_same_metal(&mut self, layer: &str, idx: usize, except_same_metal: bool) -> crate::Result<()> { Ok(sys::cornerspacingrule_set_except_same_metal(self.r(), layer, idx, except_same_metal)?) }
     pub fn cornerspacingrule_set_corner_to_corner(&mut self, layer: &str, idx: usize, corner_to_corner: bool) -> crate::Result<()> { Ok(sys::cornerspacingrule_set_corner_to_corner(self.r(), layer, idx, corner_to_corner)?) }
+    pub fn cornerspacingrule_set_aligned_only(&mut self, layer: &str, idx: usize, aligned_only: bool) -> crate::Result<()> { Ok(sys::cornerspacingrule_set_aligned_only(self.r(), layer, idx, aligned_only)?) }
+    pub fn cornerspacingrule_set_check_implant_group_only(&mut self, layer: &str, idx: usize, check_implant_group_only: bool) -> crate::Result<()> { Ok(sys::cornerspacingrule_set_check_implant_group_only(self.r(), layer, idx, check_implant_group_only)?) }
     pub fn minsteprule_set_min_step_length(&mut self, layer: &str, idx: usize, min_step_length: i32) -> crate::Result<()> { Ok(sys::minsteprule_set_min_step_length(self.r(), layer, idx, min_step_length)?) }
     pub fn minsteprule_set_max_edges(&mut self, layer: &str, idx: usize, max_edges: u32) -> crate::Result<()> { Ok(sys::minsteprule_set_max_edges(self.r(), layer, idx, max_edges)?) }
     pub fn minsteprule_set_min_adj_length1(&mut self, layer: &str, idx: usize, min_adj_length1: i32) -> crate::Result<()> { Ok(sys::minsteprule_set_min_adj_length1(self.r(), layer, idx, min_adj_length1)?) }
@@ -515,6 +517,8 @@ impl Db {
     pub fn v54mincutrule_set_length_for_cuts(&mut self, layer: &str, idx: usize, length: u32, distance: u32) -> crate::Result<()> { Ok(sys::v54mincutrule_set_length_for_cuts(self.r(), layer, idx, length, distance)?) }
     pub fn maxspacingrule_set_cut_class(&mut self, layer: &str, idx: usize, cut_class: &str) -> crate::Result<()> { Ok(sys::maxspacingrule_set_cut_class(self.r(), layer, idx, cut_class)?) }
     pub fn maxspacingrule_set_max_spacing(&mut self, layer: &str, idx: usize, max_spacing: i32) -> crate::Result<()> { Ok(sys::maxspacingrule_set_max_spacing(self.r(), layer, idx, max_spacing)?) }
+    pub fn maxspacingrule_set_width(&mut self, layer: &str, idx: usize, width: i32) -> crate::Result<()> { Ok(sys::maxspacingrule_set_width(self.r(), layer, idx, width)?) }
+    pub fn maxspacingrule_set_length(&mut self, layer: &str, idx: usize, length: i32) -> crate::Result<()> { Ok(sys::maxspacingrule_set_length(self.r(), layer, idx, length)?) }
     pub fn twowiresforbiddenrule_set_min_spacing(&mut self, layer: &str, idx: usize, min_spacing: i32) -> crate::Result<()> { Ok(sys::twowiresforbiddenrule_set_min_spacing(self.r(), layer, idx, min_spacing)?) }
     pub fn twowiresforbiddenrule_set_max_spacing(&mut self, layer: &str, idx: usize, max_spacing: i32) -> crate::Result<()> { Ok(sys::twowiresforbiddenrule_set_max_spacing(self.r(), layer, idx, max_spacing)?) }
     pub fn twowiresforbiddenrule_set_min_span_length(&mut self, layer: &str, idx: usize, min_span_length: i32) -> crate::Result<()> { Ok(sys::twowiresforbiddenrule_set_min_span_length(self.r(), layer, idx, min_span_length)?) }
