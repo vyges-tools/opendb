@@ -491,16 +491,19 @@ fn segment_mask(
 /// wire cannot be re-encoded exactly (a junction, short or virtual wire, a terminal op, a rule op
 /// that does not follow a path).
 ///
-/// odb's encoder rules the stream must respect: a colour is state until the next colour op, and
-/// adding a via clears the METAL colour (not the via colour) — so after each via the metal state
-/// is "none" again.
+/// odb's wire-colour rules the stream must respect (dbWireCodec.cpp at the b6cfa691 pin, upstream
+/// 7adac9a76c): a METAL colour op applies only to the one point or patch right after it, because
+/// the decoder forgets the metal colour at every step; so every coloured point or patch gets its
+/// own colour op, and an uncoloured one needs none. A VIA colour is still state: it holds for every
+/// later via until the stream sets another, so it is written only where it changes. (Up to the
+/// f11b4276 pin a metal colour was state too, and one op coloured a run of points.)
 ///
-/// ⛔ **odb's DEF writer writes a wire `MASK` only before the 2nd, 4th, 6th … point of a path**
-/// (`defout_impl.cpp`, `point_cnt % 2 == 0`; a via does not restart the count; OpenROAD issue
-/// #12166), and the DEF reader's colour is sticky, so a colour on an odd-numbered point is not
-/// just lost in the DEF but read back as the previous segment's. A coloured segment that would end on an odd point is
-/// therefore started as a new path at its first point: the same rectangles (each segment keeps
-/// its end extensions), one segment per path, which is also how a router writes its paths.
+/// ⚠️ A coloured segment that would end on an odd point is still started as a new path at its
+/// first point (the same rectangles, each segment keeping its end extensions, one segment per
+/// path). That was for the DEF writer of the older pins, which wrote a wire `MASK` only before
+/// the 2nd, 4th, 6th … point of a path (OpenROAD #12166) while the reader's colour was sticky;
+/// upstream's writer at b6cfa691 writes every mask (#12169), so the split is no longer needed for
+/// DEF. Dropping it changes the paths this step writes, so it is left for its own change.
 pub fn encode_ops(
     recs: &[WireRec],
     plan: &NetPlan,
@@ -547,13 +550,11 @@ pub fn encode_ops(
                         ops.extend(&last);
                         points = 1;
                     }
-                    if want != cur_color {
-                        match want {
-                            Some(c) => ops.extend([6, c as i32]),
-                            None => ops.push(7),
-                        }
-                        cur_color = want;
+                    // a metal colour reaches only the next point: one op per coloured point
+                    if let Some(c) = want {
+                        ops.extend([6, c as i32]);
                     }
+                    cur_color = want;
                 }
                 ops.extend(&op);
                 last = op;
@@ -569,18 +570,16 @@ pub fn encode_ops(
                     cur_via = want;
                 }
                 ops.extend([if *block { 4 } else { 3 }, name_ix(name, &mut names)]);
-                cur_color = None; // dbWireEncoder::addVia / addTechVia end with clearColor()
+                cur_color = None; // no metal colour carries past a via
                 layer = if *bottom == layer { top.clone() } else { bottom.clone() };
             }
             WireRec::Rect(a, b, c, d) => {
                 let want = plan.color[i];
-                if want != cur_color {
-                    match want {
-                        Some(c) => ops.extend([6, c as i32]),
-                        None => ops.push(7),
-                    }
-                    cur_color = want;
+                // a metal colour reaches only the next patch: one op per coloured patch
+                if let Some(c) = want {
+                    ops.extend([6, c as i32]);
                 }
+                cur_color = want;
                 ops.extend([5, *a, *b, *c, *d]);
             }
             WireRec::End => break,
@@ -1860,10 +1859,11 @@ mod tests {
         assert_eq!(plan.via[3], Some(ViaMask { bottom: 2, cut: 0, top: 0 }));
     }
 
-    /// The re-encoded stream sets a colour only where it changes, re-sets it after a via (odb's
-    /// encoder clears the metal colour there) and keeps the via colour as sticky state.
+    /// The re-encoded stream puts a metal colour op before EVERY coloured point (at b6cfa691 the
+    /// decoder applies a metal colour to the next point or patch only) and writes the via colour
+    /// only where it changes (a via colour is still state in the decoder).
     #[test]
-    fn encoding_follows_the_encoders_colour_state() {
+    fn encoding_follows_the_decoders_colour_rules() {
         let recs = vec![
             WireRec::Path("M1".into()),
             WireRec::Point(0, 0),
@@ -1890,10 +1890,10 @@ mod tests {
             0, 0, 0, 1, 0, 0,
             6, 1, 1, 10, 0,
             0, 0, 0, 1, 10, 0,    // 3rd point coloured: a new path from the 2nd
-            1, 20, 0,             // still colour 1: no op
+            6, 1, 1, 20, 0,       // still colour 1: its own op (a metal colour is not state)
             8, 1, 0, 2, 3, 1,     // via colour, then the tech via
             0, 2, 0, 1, 20, 0,    // the 3rd point of the path again: new path on M2
-            6, 1, 1, 20, 10,      // colour 1 again: the via cleared it
+            6, 1, 1, 20, 10,      // colour 1 after the via: its own op
             0, 0, 1, 1, 0, 5,     // path with the net's rule
             6, 2, 2, 5, 5, 7,
         ]);

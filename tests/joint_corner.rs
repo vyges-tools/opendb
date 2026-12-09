@@ -43,9 +43,12 @@ fn rules_come_from_the_layer_text() {
 fn draw(db: &mut Db, lower_mask: i32, upper_mask: i32) {
     let names = vec!["M1".to_string()];
     let mut ops = Vec::new();
+    // The colour op goes right before the patch: a metal colour applies only to the next point or
+    // patch (odb's wire decoder at the b6cfa691 pin), so before the path's point it would not
+    // reach the rectangle.
     let mut rect = |mask: i32, r: [i32; 4]| {
         let (cx, cy) = (r[0], r[1]);
-        ops.extend([0, 0, 0, 6, mask, 1, cx, cy, 5, 0, 0, r[2] - cx, r[3] - cy]);
+        ops.extend([0, 0, 0, 1, cx, cy, 6, mask, 5, 0, 0, r[2] - cx, r[3] - cy]);
     };
     rect(lower_mask, [100, 975, 300, 1025]);
     rect(lower_mask, [250, 800, 300, 1025]);

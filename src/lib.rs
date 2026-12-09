@@ -489,9 +489,10 @@ pub struct SpecialBox {
 }
 
 /// The mask-colour state at one record of [`Db::net_wire_decode`]: what odb's wire decoder holds
-/// there (`getColor`, `getViaColor`). The state carries forward: a colour holds until the wire
-/// sets another, and odb's encoder clears the metal colour after every via it adds, so the
-/// colour of a segment is the state at the point that ENDS it.
+/// there (`getColor`, `getViaColor`). A metal colour belongs to the one point or patch right after
+/// its colour op (the decoder forgets it at the next step, at the b6cfa691 pin), so the colour of
+/// a segment is the colour at the point that ENDS it; a via colour carries forward until the wire
+/// sets another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WireMaskState {
     /// The metal mask (1..=3) of the shapes at this record, `None` when uncoloured.
@@ -2036,9 +2037,10 @@ impl Db {
     /// Replace a net's routing with paths from a flat op stream (records): `0 layer ndr` a new
     /// ROUTED path on `names[layer]` (ndr 1: with the net's rule for that layer), `1 x y` a
     /// point, `2 x y ext` a point with its extension, `3 via` the tech via `names[via]`, `4 via`
-    /// the block via `names[via]`, `5 xl yl xh yh` a rectangle about the last point; mask colour
-    /// for the shapes that follow: `6 c` metal colour 1..=3, `7` none, `8 b c t` via colours 0..=3
-    /// (bottom, cut, top), `9` no via colour — odb's encoder clears the metal colour after each via.
+    /// the block via `names[via]`, `5 xl yl xh yh` a rectangle about the last point; mask colour:
+    /// `6 c` metal colour 1..=3 for the ONE point or rectangle that follows (odb's decoder at the
+    /// b6cfa691 pin forgets a metal colour at the next step), `7` none, `8 b c t` via colours 0..=3
+    /// (bottom, cut, top) for every later via until changed, `9` no via colour.
     pub fn net_write_wire(&mut self, net: &str, ops: &[i32], names: &[String]) -> Result<()> {
         Ok(sys::net_write_wire(self.r(), net, ops, names)?)
     }

@@ -3,9 +3,10 @@
 //! decoder and its DEF reader and writer — nothing here re-implements the colour encoding.
 //!
 //! 🔑 The rules pinned, as odb (dbWireCodec.cpp, definNet.cpp, defout_impl.cpp) applies them:
-//!   * A colour is STATE in the wire's op stream: it holds for every shape after it until the
-//!     stream sets another (`setColor` / `clearColor`, 0 = none).
-//!   * The encoder clears the metal colour after every via it adds; the via colour is not cleared.
+//!   * A METAL colour op (`setColor`) applies only to the one point or patch right after it: the
+//!     decoder forgets it at the next step (the b6cfa691 pin; it was state up to f11b4276).
+//!   * A VIA colour (`setViaColor` / `clearViaColor`, 0 = none) is state: it holds for every later
+//!     via until the stream sets another.
 //!   * A DEF `MASK n` before a point colours the segment that point ENDS; `MASK tcb` before a via
 //!     gives its top, cut and bottom colours (in that order, digits 0..3).
 //!
@@ -101,7 +102,7 @@ fn written_colours_survive_a_def_round_trip() {
         6, 2,             // metal colour 2
         1, 950, 250,      // M1 segment, colour 2
         8, 2, 1, 0,       // via colours: bottom 2, cut 1, top none
-        3, 1,             // tech via V12 (the encoder clears the metal colour here)
+        3, 1,             // tech via V12 (no metal colour reaches past it)
         1, 950, 850,      // M2 segment, uncoloured
         0, 2, 0,          // a new path for the next coloured segment (see the test below)
         1, 950, 850,
@@ -131,10 +132,10 @@ fn written_colours_survive_a_def_round_trip() {
 }
 
 /// Rule (DEF 5.8 wiring): every point after a path's first carries the mask of the segment it
-/// ends. odb's own DEF writer writes a wire `MASK` only before the 2nd, 4th … point (OpenROAD
-/// #12166/#12271), and the reader's colour is sticky, so the 3rd point's segment read back with the
-/// previous one's mask. opendb-lib's write_def writes coloured wiring itself, so the segment keeps
-/// its own mask through DEF.
+/// ends. Up to the f11b4276 pin odb's DEF writer wrote a wire `MASK` only before the 2nd, 4th …
+/// point (OpenROAD #12166/#12271) and opendb-lib rewrote coloured wiring itself; at b6cfa691
+/// upstream's writer writes every mask (#12169) and is used unchanged, so the segment keeps its own
+/// mask through DEF.
 #[test]
 fn the_def_writer_keeps_the_mask_of_an_odd_point() {
     let mut db = load(&fixture("masks.def"));
