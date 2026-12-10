@@ -34,7 +34,6 @@ jobs:
         with:
           repository: vyges-tools/opendb-lib
           path: vyges-tools-opendb-lib
-          ref: repin-b6cfa691  # repin branch; back to the default at the merge
       # ⚠️ EVERY [patch] entry needs a checkout, not just the obvious one. This workflow's first
       # run failed here: it checked out opendb-lib and not layout, and cargo stopped with
       # "failed to load source for dependency vyges-layout" before compiling anything.
@@ -47,7 +46,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: vyges-tools/loom
-          ref: repin-b6cfa691  # repin branch; back to the default at the merge
           path: vyges-tools-loom
 
       # 🔑 Check the sibling layout BEFORE cargo does, so a missing one names itself. Cargo's
