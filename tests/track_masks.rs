@@ -59,3 +59,63 @@ fn a_track_mask_past_three_is_refused() {
     let err = db.add_track_pattern_y_masked("M1", 50, 5, 100, 4, false).unwrap_err().to_string();
     assert!(err.contains("track mask 4"), "{err}");
 }
+
+/// A DEF of its own over the fixture tech: `tracks` are the TRACKS statements, in file order.
+fn load_tracks(name: &str, tracks: &str) -> Db {
+    let def = tmp(name);
+    std::fs::write(
+        &def,
+        format!(
+            "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN masks ;\n\
+             UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 2000 2000 ) ;\n{tracks}END DESIGN\n"
+        ),
+    )
+    .unwrap();
+    let db = load(def.to_str().unwrap());
+    let _ = std::fs::remove_file(def);
+    db
+}
+
+const fn mask(first_mask: u8) -> TrackMask {
+    TrackMask { first_mask, same_mask: false }
+}
+
+/// 🔑 Upstream rule (odb `dbTrackGrid`, at the pinned revision): a grid keeps ONE list of
+/// (first mask, samemask) for its X and Y patterns together, appended in the order the patterns
+/// are added, while each axis reads it back by its OWN pattern index. So pattern `i` of either
+/// axis reports the mask of the `i`-th pattern added to the grid, whichever axis that was. The
+/// DEF writer reads masks the same way, so what it writes follows the same rule.
+///
+/// Consequences pinned here, all through the DEF reader (the way a foreign floorplan arrives):
+/// - X with a mask, then Y without: the Y pattern reports the X pattern's mask;
+/// - Y without a mask, then X with one: the X pattern's mask is lost on both axes;
+/// - patterns of one axis only: each keeps its own mask (the control).
+///
+/// Anything that adds masked patterns (a track maker) must therefore choose what it passes per
+/// call so that the per-index read gives the intended mask, and must not append to a grid that
+/// already holds patterns. A repin that gives each axis its own list fails this test.
+#[test]
+fn x_and_y_patterns_share_one_mask_list_in_the_order_they_were_added() {
+    let x_then_y = load_tracks(
+        "xy.def",
+        "TRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;\nTRACKS Y 50 DO 20 STEP 100 LAYER M2 ;\n",
+    );
+    assert_eq!(x_then_y.track_pattern_masks("M2").unwrap(), (vec![mask(2)], vec![mask(2)]));
+
+    let y_then_x = load_tracks(
+        "yx.def",
+        "TRACKS Y 50 DO 20 STEP 100 LAYER M2 ;\nTRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;\n",
+    );
+    assert_eq!(y_then_x.track_pattern_masks("M2").unwrap(), (vec![NONE], vec![NONE]));
+    let out = tmp("yx-out.def");
+    y_then_x.write_def(&out).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    let _ = std::fs::remove_file(out);
+    assert!(!text.contains("MASK"), "the X pattern's mask is not written back: {text}");
+
+    let x_only = load_tracks(
+        "xx.def",
+        "TRACKS X 50 DO 10 STEP 200 MASK 1 LAYER M2 ;\nTRACKS X 150 DO 10 STEP 200 MASK 2 LAYER M2 ;\n",
+    );
+    assert_eq!(x_only.track_pattern_masks("M2").unwrap(), (vec![mask(1), mask(2)], vec![]));
+}
