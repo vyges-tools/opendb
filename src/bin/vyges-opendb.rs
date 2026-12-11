@@ -2348,6 +2348,7 @@ const COLOR_MASKS_DESCRIBE: &str = r#"{
     { "name": "--long-range", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:DBU, long-range separators for colour balance: shapes of different polygons closer than DBU that are not a hard pair prefer opposite masks; they only choose the phase of a component with no anchor, never break a hard constraint" },
     { "name": "--separator", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:PRIORITY,EDGES,LO,HI[,eolmax=N,adjmin=N], a prioritised separator band for colour balance (DBU): facing boundary edges of class EDGES (any, major = long sides, minor = ends, notend = not a line end, which needs eolmax and adjmin) on different polygons, each seeing the other (shielded), with a gap in [LO, HI), prefer opposite masks; a lower PRIORITY is stronger, compared lexicographically; only the phase of a component with no anchor moves" },
     { "name": "--balance", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:WINDOW,STEP,MIN,MAX, a colour-balance rule (window and step DBU, range as fractions): windows stepped over the die area from its lower left, the last backed up to end on it; a component with no anchor flips when that lowers the total area-weighted distance of the windows outside [MIN, MAX] of the mask-1 share of the layer's metal; applied after the separators and over them" },
+    { "name": "--special-same-mask", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:MASK, same-colour power stripes: every uncoloured special-wire (power grid) shape on LAYER takes MASK instead of its track's, whatever its fit; pre-coloured shapes are kept and reported where they differ; the same-mask check reports any spacing this breaks" },
     { "name": "--colour-fill", "kind": "flag", "required": false, "description": "fill shapes on the two-mask layers take part in the decomposition as free shapes of their own (no anchor), so the separators and the balance step colour them too; their new masks are written back (every fill is made again, in its order, with its layer and OPC flag)" },
     { "name": "--eol-window", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:SPACE,EOLMAX,ADJMIN,EXT[,toeol][,lenlt=N][,lenge=N] (DBU), a same-mask line-end rule the decomposition holds as a hard constraint: a line end (an edge no longer than EOLMAX, convex corners, neighbouring edges at least ADJMIN) and any shape (toeol: a facing line end) within SPACE outward, widened by EXT along it, take opposite masks" },
     { "name": "--forbidden-spacing", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:WLO,WHI,S,RUN,DLO,DHI (DBU, inclusive), a same-mask forbidden spacing the decomposition holds as a hard constraint: a wire WLO..WHI wide with other metal no more than S away on both sides, and metal DLO..DHI away from its side, take opposite masks; every measurement side to side over a run of at least RUN" },
@@ -2413,6 +2414,12 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
                 opts.balance.entry(l).or_default().push(r);
             }
             "--colour-fill" => opts.colour_fill = true,
+            "--special-same-mask" => {
+                let v = args.next().ok_or("color-masks: --special-same-mask needs LAYER:MASK")?;
+                let (l, m) = v.split_once(':').ok_or("color-masks: --special-same-mask wants LAYER:MASK")?;
+                let m: u8 = m.parse().ok().filter(|m| *m > 0).ok_or_else(|| format!("color-masks: not a mask number: {m}"))?;
+                opts.special_same_mask.insert(l.to_string(), m);
+            }
             "--separator" => {
                 let v = args.next().ok_or("color-masks: --separator needs LAYER:PRIORITY,EDGES,LO,HI")?;
                 let (l, sep) = vyges_opendb::masks_sep::Separator::parse(&v).map_err(|e| format!("color-masks: --separator {e}"))?;
@@ -2424,7 +2431,7 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
             }
             "-h" | "--help" => {
                 diag!("usage: vyges-opendb color-masks --input <in.odb> [--output <out.odb>] [--lef <tech.lef>]...\n\
-                       \x20                         [--same-mask-spacing LAYER:DBU]... [--cell-lef <cells.lef>]... [--eol-window LAYER:SPACE,EOLMAX,ADJMIN,EXT[,toeol][,lenlt=N][,lenge=N]]... [--forbidden-spacing LAYER:WLO,WHI,S,RUN,DLO,DHI]... [--long-range LAYER:DBU]... [--separator LAYER:PRIORITY,EDGES,LO,HI[,eolmax=N,adjmin=N]]... [--balance LAYER:WINDOW,STEP,MIN,MAX]... [--colour-fill]\n\
+                       \x20                         [--same-mask-spacing LAYER:DBU]... [--cell-lef <cells.lef>]... [--eol-window LAYER:SPACE,EOLMAX,ADJMIN,EXT[,toeol][,lenlt=N][,lenge=N]]... [--forbidden-spacing LAYER:WLO,WHI,S,RUN,DLO,DHI]... [--long-range LAYER:DBU]... [--separator LAYER:PRIORITY,EDGES,LO,HI[,eolmax=N,adjmin=N]]... [--balance LAYER:WINDOW,STEP,MIN,MAX]... [--colour-fill] [--special-same-mask LAYER:MASK]...\n\
                        \x20                         [--check-only] [--parity-only] [--report <f.json>] [--fail-on-findings] [--require-coloured]");
                 return Ok(());
             }

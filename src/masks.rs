@@ -889,6 +889,12 @@ pub struct ColourOptions {
     /// Fill shapes on the two-mask layers take part in the decomposition as free shapes (no
     /// anchor, their own net), so the balance step colours them too; their masks are written back.
     pub colour_fill: bool,
+    /// Power-grid layers whose special-wire shapes all take ONE mask (a kit's same-colour power
+    /// stripes) instead of each its own track's: every uncoloured special shape on the layer takes
+    /// it, whatever its fit (a track of another mask, between tracks, across several, the wrong
+    /// way). Pre-coloured shapes are kept, and reported where they differ. Nothing is forced past a
+    /// rule: the same-mask check after the pass reports any spacing the choice breaks.
+    pub special_same_mask: BTreeMap<String, u8>,
 }
 
 /// What [`colour_masks`] did.
@@ -1054,6 +1060,14 @@ pub fn colour_masks(db: &mut Db, opts: &ColourOptions) -> Result<ColourReport> {
         .map(|l| l.name.clone())
         .collect();
     let by_name: BTreeMap<String, MaskLayer> = rep.layers.iter().map(|l| (l.name.clone(), l.clone())).collect();
+    for (name, &m) in &opts.special_same_mask {
+        let Some(layer) = by_name.get(name) else {
+            return Err(crate::Error::Odb(format!("special same mask: {name} is not a multi-mask layer")));
+        };
+        if m == 0 || m > layer.num_masks {
+            return Err(crate::Error::Odb(format!("special same mask: {name} has masks 1..={}, not {m}", layer.num_masks)));
+        }
+    }
     // The colours the design came in with: the decomposition never flips them.
     let anchors = if opts.check_only || opts.parity_only { Anchors::default() } else { precoloured(db, &by_name)? };
     for net in db.block_get_nets() {
@@ -1070,7 +1084,7 @@ pub fn colour_masks(db: &mut Db, opts: &ColourOptions) -> Result<ColourReport> {
         }
     }
     if !opts.check_only {
-        colour_special_nets(db, &by_name, &mut rep)?;
+        colour_special_nets(db, &by_name, &opts.special_same_mask, &mut rep)?;
         if !opts.parity_only {
             decompose_block(db, &by_name, &anchors, opts, &mut rep)?;
         }
@@ -1151,6 +1165,9 @@ fn write_net_plan(
 /// Stage: give power-grid shapes (special wires: followpins, straps) on multi-mask layers their
 /// track's mask. The pdn engine is a transcription of a reference that colours nothing, so the
 /// colours are this add-on's. Policy, shape by shape (vias are not special boxes here):
+/// - on a layer of [`ColourOptions::special_same_mask`] (same-colour stripes): an uncoloured shape
+///   takes that mask whatever its fit; a pre-coloured one is kept and reported where it differs
+///   (`track` in the finding is the mask asked for); none of the rules below apply;
 /// - pre-coloured: kept; a single-track shape on a track of another mask is reported;
 /// - [`SpecialFit::Track`]: takes the track's mask;
 /// - off-track, multi-track and wrong-way shapes are reported and never forced: no single track
@@ -1161,11 +1178,27 @@ fn write_net_plan(
 ///   The cut's mask passes through.
 ///
 /// Same-mask spacing to the neighbours is then checked by [`check_block`] with everything else.
-fn colour_special_nets(db: &mut Db, layers: &BTreeMap<String, MaskLayer>, rep: &mut ColourReport) -> Result<()> {
+fn colour_special_nets(
+    db: &mut Db,
+    layers: &BTreeMap<String, MaskLayer>,
+    same_mask: &BTreeMap<String, u8>,
+    rep: &mut ColourReport,
+) -> Result<()> {
     let by_number: BTreeMap<i64, &MaskLayer> = layers.values().map(|l| (l.number, l)).collect();
     for b in db.special_boxes()? {
         let Some(layer) = by_number.get(&b.layer) else { continue };
         let r = b.rect;
+        // A same-colour layer: one mask for every shape, the track's colour not consulted.
+        if let Some(&m) = same_mask.get(&layer.name) {
+            if b.mask == 0 {
+                db.set_special_box_mask(&b.net, b.swire, b.sbox, m)?;
+                rep.special_coloured += 1;
+            } else if b.mask != m {
+                let at = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+                rep.findings.push(Finding::PrecolouredMismatch { net: b.net.clone(), layer: layer.name.clone(), at, has: b.mask, track: m });
+            }
+            continue;
+        }
         let fit = layer.special_fit(r);
         let centre = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
         let (net, name) = (b.net.clone(), layer.name.clone());

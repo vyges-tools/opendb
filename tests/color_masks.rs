@@ -272,6 +272,54 @@ fn power_grid_shapes_take_their_tracks_mask_or_are_reported() {
     assert_eq!(again.special_coloured, 0);
 }
 
+/// Same-colour power stripes (`special_same_mask`): every uncoloured special shape on M1 takes the
+/// one mask given, whatever its track says. The reference pdn colours nothing (no mask handling
+/// at the pin), so this is a choice of ours, made per layer from a kit's stripe-colour option:
+/// the strap at y = 350 (track mask 2), the followpin between tracks at y = 100, the three-track
+/// strap at y = 550 and the wrong-way strap at x = 1300 all take mask 1 and none is reported as
+/// uncolourable; the pre-coloured y = 850 and y = 1950 straps keep mask 2 and are reported; M2,
+/// not named, still takes its track's mask (x = 1550, mask 2).
+#[test]
+fn same_colour_power_stripes_take_one_mask_per_layer() {
+    let mut db = load_special();
+    let opts = ColourOptions { special_same_mask: [("M1".to_string(), 1u8)].into(), ..ColourOptions::default() };
+    let rep = masks::colour_masks(&mut db, &opts).unwrap();
+    assert_eq!(rep.special_coloured, 5, "{:?}", rep.findings);
+    let ks = kinds(&rep.findings);
+    for k in ["off_track", "multi_track", "wrong_way"] {
+        assert!(!ks.contains(&k), "{k}: {:?}", rep.findings);
+    }
+    let mm: Vec<(u8, u8, i32)> = rep
+        .findings
+        .iter()
+        .filter_map(|f| match f {
+            Finding::PrecolouredMismatch { has, track, at, layer, .. } if layer == "M1" => Some((*has, *track, at.1)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mm, [(2, 1, 850), (2, 1, 1950)], "{:?}", rep.findings);
+    let after = db.special_boxes().unwrap();
+    let m1: Vec<(i32, i32, u8)> = after.iter().filter(|b| b.layer == after.iter().find(|x| x.net == "VSS").unwrap().layer).map(|b| (b.rect[1], b.rect[3], b.mask)).collect();
+    for (lo, hi, mask) in &m1 {
+        let want = if *lo == 825 || *lo == 1925 { 2 } else { 1 };
+        assert_eq!(*mask, want, "M1 shape {lo}..{hi}: {m1:?}");
+    }
+    assert_eq!(m1.len(), 6, "{m1:?}");
+    let m2 = after.iter().find(|b| (b.rect[0] + b.rect[2]) / 2 == 1550 && b.rect[3] - b.rect[1] > 1000).map(|b| b.mask);
+    assert_eq!(m2, Some(2), "M2 keeps track parity");
+}
+
+/// The option refuses a layer that is not multi-mask and a mask the layer does not have.
+#[test]
+fn same_colour_power_stripes_refuse_what_the_layer_cannot_hold() {
+    for (layer, m) in [("M3", 1u8), ("M1", 3u8), ("M1", 0u8)] {
+        let mut db = load_special();
+        let opts = ColourOptions { special_same_mask: [(layer.to_string(), m)].into(), ..ColourOptions::default() };
+        assert!(masks::colour_masks(&mut db, &opts).is_err(), "{layer}:{m}");
+        assert!(db.special_boxes().unwrap().iter().filter(|b| b.mask != 0).count() == 2, "nothing coloured");
+    }
+}
+
 /// Check-only colours no power-grid shape.
 #[test]
 fn check_only_leaves_power_grid_shapes_alone() {
