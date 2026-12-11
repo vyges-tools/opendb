@@ -80,42 +80,93 @@ const fn mask(first_mask: u8) -> TrackMask {
     TrackMask { first_mask, same_mask: false }
 }
 
-/// 🔑 Upstream rule (odb `dbTrackGrid`, at the pinned revision): a grid keeps ONE list of
-/// (first mask, samemask) for its X and Y patterns together, appended in the order the patterns
-/// are added, while each axis reads it back by its OWN pattern index. So pattern `i` of either
-/// axis reports the mask of the `i`-th pattern added to the grid, whichever axis that was. The
-/// DEF writer reads masks the same way, so what it writes follows the same rule.
+/// 🔑 Rule (ours; upstream odb at the pin differs): each axis of a track grid keeps its own
+/// masks, whatever order its X and Y patterns were added in.
 ///
-/// Consequences pinned here, all through the DEF reader (the way a foreign floorplan arrives):
-/// - X with a mask, then Y without: the Y pattern reports the X pattern's mask;
-/// - Y without a mask, then X with one: the X pattern's mask is lost on both axes;
-/// - patterns of one axis only: each keeps its own mask (the control).
+/// Upstream `dbTrackGrid` at the pin keeps ONE (first mask, samemask) list for both axes,
+/// appended in add order, and reads pattern `i` of either axis from entry `i`. A DEF that lists
+/// an unmasked Y before a masked X therefore reads X's mask as none (and its DEF writer drops
+/// it); an X mask listed first is read onto Y. We keep that list as the X entries first, then
+/// the Y entries (the DEF writer's own order, so any odb-written DEF reads back unchanged), and
+/// read and write it per axis: on every add, after `read_def` (the axes come from the file's
+/// TRACKS statements, the db does not record them) and in `write_def`.
 ///
-/// Anything that adds masked patterns (a track maker) must therefore choose what it passes per
-/// call so that the per-index read gives the intended mask, and must not append to a grid that
-/// already holds patterns. A repin that gives each axis its own list fails this test.
+/// Pinned here, through the DEF reader (the way a foreign floorplan arrives) and the writer:
+/// - X with a mask, then Y without: Y stays without;
+/// - Y without, then X with: X keeps its mask, and the DEF writer writes it;
+/// - interleaved axes, both masked: each keeps its own, through `write_def` + `read_def` and
+///   through the database file;
+/// - patterns of one axis only: each keeps its own (the control: upstream agrees here).
 #[test]
-fn x_and_y_patterns_share_one_mask_list_in_the_order_they_were_added() {
+fn each_axis_of_a_track_grid_keeps_its_own_masks() {
     let x_then_y = load_tracks(
         "xy.def",
         "TRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;\nTRACKS Y 50 DO 20 STEP 100 LAYER M2 ;\n",
     );
-    assert_eq!(x_then_y.track_pattern_masks("M2").unwrap(), (vec![mask(2)], vec![mask(2)]));
+    assert_eq!(x_then_y.track_pattern_masks("M2").unwrap(), (vec![mask(2)], vec![NONE]));
 
     let y_then_x = load_tracks(
         "yx.def",
         "TRACKS Y 50 DO 20 STEP 100 LAYER M2 ;\nTRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;\n",
     );
-    assert_eq!(y_then_x.track_pattern_masks("M2").unwrap(), (vec![NONE], vec![NONE]));
-    let out = tmp("yx-out.def");
-    y_then_x.write_def(&out).unwrap();
-    let text = std::fs::read_to_string(&out).unwrap();
-    let _ = std::fs::remove_file(out);
-    assert!(!text.contains("MASK"), "the X pattern's mask is not written back: {text}");
+    assert_eq!(y_then_x.track_pattern_masks("M2").unwrap(), (vec![mask(2)], vec![NONE]));
+    let text = def_text(&y_then_x, "yx-out.def");
+    assert!(text.contains("TRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;"), "{text}");
+    assert!(text.contains("TRACKS Y 50 DO 20 STEP 100 LAYER M2 ;"), "{text}");
+
+    let tracks = "TRACKS Y 50 DO 20 STEP 100 LAYER M2 ;\n\
+                  TRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;\n\
+                  # a comment naming TRACKS X 0 DO 1 STEP 1 LAYER M2 ;\n\
+                  TRACKS Y 150 DO 20 STEP 100 MASK 1 SAMEMASK LAYER M2 ;\n\
+                  TRACKS X 150 DO 20 STEP 100 MASK 1 LAYER M2 ;\n";
+    let want = (vec![mask(2), mask(1)], vec![NONE, TrackMask { first_mask: 1, same_mask: true }]);
+    let mixed = load_tracks("mixed.def", tracks);
+    assert_eq!(mixed.track_pattern_masks("M2").unwrap(), want);
+    let text = def_text(&mixed, "mixed-out.def");
+    for line in [
+        "TRACKS X 50 DO 20 STEP 100 MASK 2 LAYER M2 ;",
+        "TRACKS X 150 DO 20 STEP 100 MASK 1 LAYER M2 ;",
+        "TRACKS Y 50 DO 20 STEP 100 LAYER M2 ;",
+        "TRACKS Y 150 DO 20 STEP 100 MASK 1 SAMEMASK LAYER M2 ;",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    let def = tmp("mixed-again.def");
+    std::fs::write(&def, &text).unwrap();
+    let again = load(def.to_str().unwrap());
+    let _ = std::fs::remove_file(def);
+    assert_eq!(again.track_pattern_masks("M2").unwrap(), want);
+    let odb = tmp("mixed.odb");
+    mixed.write(&odb).unwrap();
+    let reopened = Db::open(&odb).unwrap();
+    let _ = std::fs::remove_file(odb);
+    assert_eq!(reopened.track_pattern_masks("M2").unwrap(), want);
 
     let x_only = load_tracks(
         "xx.def",
         "TRACKS X 50 DO 10 STEP 200 MASK 1 LAYER M2 ;\nTRACKS X 150 DO 10 STEP 200 MASK 2 LAYER M2 ;\n",
     );
     assert_eq!(x_only.track_pattern_masks("M2").unwrap(), (vec![mask(1), mask(2)], vec![]));
+}
+
+/// The adders keep the same rule: a Y pattern added before an X one does not take its mask.
+#[test]
+fn adding_patterns_in_any_axis_order_keeps_each_axis_mask() {
+    let mut db = load_tracks("add.def", "");
+    db.add_track_pattern_y_masked("M2", 50, 5, 100, 0, false).unwrap();
+    db.add_track_pattern_x_masked("M2", 50, 5, 100, 2, false).unwrap();
+    db.add_track_pattern_y("M2", 150, 5, 100).unwrap();
+    db.add_track_pattern_x_masked("M2", 150, 5, 100, 1, true).unwrap();
+    assert_eq!(
+        db.track_pattern_masks("M2").unwrap(),
+        (vec![mask(2), TrackMask { first_mask: 1, same_mask: true }], vec![NONE, NONE])
+    );
+}
+
+fn def_text(db: &Db, name: &str) -> String {
+    let out = tmp(name);
+    db.write_def(&out).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    let _ = std::fs::remove_file(out);
+    text
 }

@@ -2132,6 +2132,10 @@ impl Db {
 
     /// The DEF track mask of each pattern [`Self::track_patterns`] returns, x and y, pattern for
     /// pattern.
+    ///
+    /// 🔑 Each axis reads its own patterns' masks, whatever order the X and Y patterns were added
+    /// or listed in a DEF (opendb-lib keeps the grid's one mask list as X entries, then Y; the
+    /// pinned odb would read pattern `i` of either axis from entry `i`). `tests/track_masks.rs`.
     pub fn track_pattern_masks(&self, layer: &str) -> Result<(Vec<TrackMask>, Vec<TrackMask>)> {
         let pairs = |v: Vec<i32>| -> Vec<TrackMask> {
             v.chunks(2)
