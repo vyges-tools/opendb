@@ -16,9 +16,13 @@
 //! - **Hard OPPOSITE edges:** two polygons that would break a same-mask rule if they shared a mask
 //!   (the caller's predicate, the same one the check uses).
 //! - **Anchors are never flipped:** a shape that came in coloured (a pre-coloured wire, a coloured
-//!   special wire or pin) forces its polygon's mask. A polygon holding anchors of both masks is
-//!   designed as a stitch and is frozen as it is; a neighbour must then differ from the frozen
-//!   shape it is close to, which is a forced mask on the neighbour.
+//!   special wire or pin, coloured cell metal) forces its polygon's mask. Its mask is known, so it
+//!   is no node of the graph: it forces the other mask on each free neighbour it is close to and
+//!   links nothing (two pieces of cell metal that break a rule between themselves are the
+//!   library's own, and must not decide what a pad elsewhere takes).
+//! - **A polygon holding anchors of both masks is a designed stitch** (a pin drawn on both) and is
+//!   left as it is. A free shape on it (a via pad) takes the mask of the part it lies on: the one
+//!   that breaks no rule with the known metal around it, then the one it overlaps most.
 //! - **Preference:** the colour each shape has now (track parity). A component free of anchors
 //!   takes the phase that keeps more of its shapes' current masks.
 //!
@@ -163,6 +167,65 @@ pub fn decompose_weighted(
     decompose_goals(shapes, pairs, soft, &[], anchor)
 }
 
+/// The masks no step can change: an anchored shape's own, and for every other shape of its
+/// polygon the one it must then have. With anchors of one mask that is the polygon's mask. With
+/// both (a designed stitch) each free shape takes the mask of an anchored shape it overlaps,
+/// edges included: the mask that breaks fewest hard pairs with what is already known, then the
+/// larger overlap, then the lower mask; a free shape that touches no anchored one stays unknown
+/// (0), as does every shape of a polygon without an anchor.
+fn known_masks(
+    shapes: &[MaskShape],
+    pairs: &[(usize, usize)],
+    take: &[bool],
+    poly: &[usize],
+    own: &BTreeMap<usize, BTreeSet<u8>>,
+    anchor: &[bool],
+) -> Vec<u8> {
+    let mut known = vec![0u8; shapes.len()];
+    let mut stitched: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new(); // anchored, free
+    for k in (0..shapes.len()).filter(|&k| take[k]) {
+        let Some(m) = own.get(&poly[k]) else { continue };
+        let is_anchor = anchor[k] && shapes[k].mask != 0;
+        if is_anchor {
+            known[k] = shapes[k].mask;
+        } else if m.len() == 1 {
+            known[k] = *m.iter().next().expect("one mask");
+        }
+        if m.len() > 1 {
+            let e = stitched.entry(poly[k]).or_default();
+            if is_anchor { e.0.push(k) } else { e.1.push(k) }
+        }
+    }
+    let free: BTreeSet<usize> = stitched.values().flat_map(|(_, f)| f.iter().copied()).collect();
+    let mut near: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(a, b) in pairs.iter().filter(|&&(a, b)| take[a] && take[b] && poly[a] != poly[b]) {
+        for (x, y) in [(a, b), (b, a)] {
+            if free.contains(&x) {
+                near.entry(x).or_default().push(y);
+            }
+        }
+    }
+    for (anchored, pads) in stitched.values() {
+        for &k in pads {
+            let mut over = [None::<i64>; 2];
+            for &a in anchored {
+                let (p, q) = (shapes[k].rect, shapes[a].rect);
+                let dx = i64::from(p[2].min(q[2])) - i64::from(p[0].max(q[0]));
+                let dy = i64::from(p[3].min(q[3])) - i64::from(p[1].max(q[1]));
+                if dx >= 0 && dy >= 0 && shapes[a].mask <= 2 {
+                    *over[usize::from(shapes[a].mask - 1)].get_or_insert(0) += dx * dy;
+                }
+            }
+            let broken = |m: u8| near.get(&k).map_or(0, |v| v.iter().filter(|&&o| known[o] == m).count());
+            known[k] = (1..=2u8)
+                .filter_map(|m| over[usize::from(m - 1)].map(|area| (broken(m), std::cmp::Reverse(area), m)))
+                .min()
+                .map_or(0, |c| c.2);
+        }
+    }
+    known
+}
+
 /// [`decompose_weighted`], then colour balance: each [`WindowTarget`] asks every one of its
 /// windows to keep the mask-1 share of the layer's metal area inside its range (step 5).
 #[must_use]
@@ -181,37 +244,49 @@ pub fn decompose_goals(
     for k in (0..n).filter(|&k| take[k] && anchor[k] && shapes[k].mask != 0) {
         own.entry(poly[k]).or_default().insert(shapes[k].mask);
     }
-    let frozen: BTreeSet<usize> = own.iter().filter(|(_, m)| m.len() > 1).map(|(&p, _)| p).collect();
-    let mut forced: BTreeMap<usize, BTreeSet<u8>> =
-        own.iter().filter(|(p, m)| m.len() == 1 && !frozen.contains(p)).map(|(&p, m)| (p, m.clone())).collect();
-    // edges between free polygons; a frozen shape forces the other mask on a free neighbour
+    let known = known_masks(shapes, pairs, &take, &poly, &own, anchor);
+    let mut out = Decomposition { mask: vec![None; n], ..Decomposition::default() };
+    // edges between free polygons; an anchored one offers no choice, so it links nothing: it
+    // forces the other mask on a free neighbour, and the shape that forces is kept for the report
+    let mut forced: BTreeMap<usize, BTreeMap<u8, BTreeSet<usize>>> = BTreeMap::new();
     let mut adj: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for &(a, b) in pairs {
         if !take[a] || !take[b] || poly[a] == poly[b] {
             continue;
         }
         let (pa, pb) = (poly[a], poly[b]);
-        match (frozen.contains(&pa), frozen.contains(&pb)) {
+        match (own.contains_key(&pa), own.contains_key(&pb)) {
             (false, false) => {
                 adj.entry(pa).or_default().insert(pb);
                 adj.entry(pb).or_default().insert(pa);
             }
-            (true, false) if shapes[a].mask != 0 => {
-                forced.entry(pb).or_default().insert(3 - shapes[a].mask);
+            (true, false) if known[a] != 0 => {
+                forced.entry(pb).or_default().entry(3 - known[a]).or_default().insert(a);
             }
-            (false, true) if shapes[b].mask != 0 => {
-                forced.entry(pa).or_default().insert(3 - shapes[b].mask);
+            (false, true) if known[b] != 0 => {
+                forced.entry(pa).or_default().entry(3 - known[b]).or_default().insert(b);
+            }
+            // two anchored pieces on one mask: nothing here can part them. Two fixed ones are a
+            // library's or a grid's own (the check reports them); a wire in it is a conflict.
+            (true, true) if known[a] != 0 && known[a] == known[b] && !(shapes[a].fixed && shapes[b].fixed) => {
+                out.anchor_conflicts.push(vec![a.min(b), a.max(b)]);
             }
             _ => {}
         }
     }
-    let nodes: BTreeSet<usize> = (0..n).filter(|&k| take[k] && !frozen.contains(&poly[k])).map(|k| poly[k]).collect();
+    let nodes: BTreeSet<usize> = (0..n).filter(|&k| take[k] && !own.contains_key(&poly[k])).map(|k| poly[k]).collect();
     // shapes of each polygon, in order
     let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for k in (0..n).filter(|&k| take[k]) {
         members.entry(poly[k]).or_default().push(k);
     }
-    let mut out = Decomposition { mask: vec![None; n], polygons: members.len(), ..Decomposition::default() };
+    out.polygons = members.len();
+    // an anchored polygon's shapes take its mask; in a stitch only the free ones are given one
+    for k in (0..n).filter(|&k| take[k] && known[k] != 0) {
+        if own.get(&poly[k]).is_some_and(|m| m.len() == 1 || !anchor[k]) {
+            out.mask[k] = Some(known[k]);
+        }
+    }
     let mut side: BTreeMap<usize, u8> = BTreeMap::new();
     // free components (phase from preference only): (polygons, phase)
     let mut free: Vec<(Vec<usize>, u8)> = Vec::new();
@@ -246,7 +321,7 @@ pub fn decompose_goals(
         // 2. forced masks fix the phase: mask(side 0) = phase, mask(side 1) = 3 - phase
         let mut phases = BTreeSet::new();
         for p in comp.iter().filter(|p| forced.contains_key(p)) {
-            for &m in &forced[p] {
+            for &m in forced[p].keys() {
                 phases.insert(if side[p] == 0 { m } else { 3 - m });
             }
         }
@@ -271,9 +346,8 @@ pub fn decompose_goals(
             }
             1 => *phases.iter().next().expect("one phase"),
             _ => {
-                let mut c: Vec<usize> = comp.iter().filter(|p| forced.contains_key(p)).flat_map(|p| members[p].iter().copied()).collect();
-                c.sort_unstable();
-                out.anchor_conflicts.push(c);
+                let c: BTreeSet<usize> = comp.iter().filter_map(|p| forced.get(p)).flat_map(BTreeMap::values).flatten().copied().collect();
+                out.anchor_conflicts.push(c.into_iter().collect());
                 continue;
             }
         };
@@ -1018,6 +1092,54 @@ mod tests {
         assert!(m[0] != m[1] && m[1] != m[2]);
     }
 
+    /// Rule: anchored metal passes its mask to a free neighbour and links nothing. Two pieces of
+    /// cell metal on one mask, closer than the rule (a library's own business: nothing here can
+    /// move them), stand between two free pads. Colouring through them made one component with
+    /// no answer, and every pad of the layer stayed uncoloured; each pad takes the mask opposite
+    /// to the piece it is near.
+    #[test]
+    fn anchored_metal_links_no_component() {
+        let fixed = |net: &str, r, mask| MaskShape { fixed: true, ..sh(net, r, mask) };
+        let s = vec![
+            sh("p", [0, 0, 10, 10], 0),
+            fixed("a", [20, 0, 30, 10], 1),
+            fixed("b", [40, 0, 50, 10], 1),
+            sh("q", [60, 0, 70, 10], 0),
+        ];
+        let d = decompose(&s, &[(0, 1), (1, 2), (2, 3)], &[false, true, true, false]);
+        assert_eq!(masks(&d), vec![2, 1, 1, 2]);
+        assert_eq!((d.components, d.odd_components, d.anchor_conflicts.len()), (2, 0, 0));
+        // the same pair with a routed wire in it is a conflict this step reports
+        let mut w = s.clone();
+        w[2].fixed = false;
+        let d = decompose(&w, &[(0, 1), (1, 2), (2, 3)], &[false, true, true, false]);
+        assert_eq!(d.anchor_conflicts, vec![vec![1, 2]]);
+        assert_eq!(masks(&d), vec![2, 1, 1, 2], "reported, and the pads are coloured all the same");
+    }
+
+    /// Rule: a pad on a pin drawn on both masks (a designed stitch) takes the mask of the part it
+    /// lies on: the one it breaks no rule with, then the one it overlaps most, then the lower.
+    #[test]
+    fn a_pad_on_a_stitched_pin_takes_the_mask_under_it() {
+        let pin = |r, mask| MaskShape { fixed: true, ..sh("n", r, mask) };
+        let s = vec![pin([0, 0, 10, 50], 2), pin([0, 30, 10, 100], 1), sh("n", [0, 40, 10, 70], 0)];
+        let an = [true, true, false];
+        assert_eq!(masks(&decompose(&s, &[], &an)), vec![0, 0, 1], "30 of it on mask 1, 10 on mask 2; the pin itself is left as it is");
+        // an equal overlap: the lower mask
+        let mut e = s.clone();
+        e[2].rect = [0, 35, 10, 45];
+        assert_eq!(masks(&decompose(&e, &[], &an)), vec![0, 0, 1]);
+        // cell metal on mask 1 too close to the pad: mask 2, though it overlaps less of it
+        let mut c = s.clone();
+        c.push(MaskShape { fixed: true, ..sh("x", [20, 40, 30, 70], 1) });
+        let d = decompose(&c, &[(2, 3)], &[true, true, false, true]);
+        assert_eq!(masks(&d), vec![0, 0, 2, 1]);
+        // and the pad's mask is then a forced one for a free neighbour
+        let mut f = s.clone();
+        f.push(sh("y", [20, 40, 30, 70], 0));
+        assert_eq!(masks(&decompose(&f, &[(2, 3)], &[true, true, false, false])), vec![0, 0, 1, 2]);
+    }
+
     /// Rule (anchors never flipped): an anchored shape keeps its mask and fixes the phase of its
     /// component, against the preference. Two anchors the colouring cannot both keep: an anchor
     /// conflict, reported, and the component is left as it was.
@@ -1032,7 +1154,7 @@ mod tests {
         assert_eq!(masks(&d), vec![1, 2, 1]);
         // a and c anchored on different masks, two steps apart: no colouring keeps both
         let d = decompose(&s, &[(0, 1), (1, 2)], &[true, false, true]);
-        assert_eq!(masks(&d), vec![0, 0, 0]);
+        assert_eq!(masks(&d), vec![1, 0, 2]);
         assert_eq!(d.anchor_conflicts, vec![vec![0, 2]]);
     }
 
