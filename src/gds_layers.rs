@@ -16,6 +16,7 @@
 //! * [`uncoloured_targets`] / [`uncoloured_found`]: the pairs a layer map sends an UNCOLOURED
 //!   shape of a multi-mask layer to (its entries without `:MASK:n`, minus any pair a masked entry
 //!   also uses), and the drawn shapes (BOUNDARY, PATH, BOX; not text) the file holds on them.
+//! * [`uncovered`]: of those shapes, the metal no coloured shape of the layer covers.
 //! * [`map_not_allowed`]: the map's own targets outside the allowed list, so a map that would
 //!   emit a pair the foundry does not take is caught before any stream-out.
 //!
@@ -229,6 +230,65 @@ pub fn uncoloured_found(c: &Census, targets: &BTreeMap<Ld, BTreeSet<String>>) ->
             (u.drawn() > 0).then(|| Uncoloured { ld: *ld, layers: layers.clone(), drawn: u.drawn(), structures: u.structures.clone() })
         })
         .collect()
+}
+
+/// Uncoloured metal no coloured shape covers, on one pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bare {
+    /// Pieces left once the coloured metal is taken away, over every top structure.
+    pub pieces: usize,
+    /// One of them: its structure and a corner, in the file's units.
+    pub at: (String, (i32, i32)),
+}
+
+/// Rule (tapeout): every uncoloured shape of a multi-patterned layer is covered by coloured metal
+/// of that layer. A cell library may leave a layer's metal uncoloured for whoever places the cell;
+/// its mask is then drawn over it, in another structure, so the cover is judged on the layout
+/// flattened from each structure nothing references. For each pair of `found`, what stays bare
+/// ([`Bare`]); a covered pair is left out. `Err` when the metal cannot be read exactly (an unknown
+/// cover is never taken for one).
+pub fn uncovered(path: impl AsRef<Path>, map: &LayerMap, found: &[Uncoloured]) -> Result<BTreeMap<Ld, Bare>, String> {
+    use vyges_layout::{boolean::Op, boolean_any::boolean_any, flatten::flatten, gds::Element, gds::Library, path::outline};
+    let mut bare: BTreeMap<Ld, Bare> = BTreeMap::new();
+    if found.is_empty() {
+        return Ok(bare);
+    }
+    let lib = Library::load_any(&path.as_ref().to_string_lossy())?;
+    let placed: BTreeSet<&str> = lib
+        .cells
+        .iter()
+        .flat_map(|c| &c.elements)
+        .filter_map(|e| match e {
+            Element::Sref { sname, .. } | Element::Aref { sname, .. } => Some(sname.as_str()),
+            _ => None,
+        })
+        .collect();
+    for top in lib.cells.iter().filter(|c| !placed.contains(c.name.as_str())) {
+        let mut metal: BTreeMap<Ld, Vec<Vec<(i32, i32)>>> = BTreeMap::new();
+        for e in flatten(&lib, &top.name)?.elements {
+            let (ld, pts) = match e {
+                Element::Boundary { layer, datatype, pts } => ((layer, datatype), pts),
+                Element::Box { layer, boxtype, pts } => ((layer, boxtype), pts),
+                Element::Path { layer, datatype, width, pts } => {
+                    let o = outline(width, &pts).ok_or_else(|| format!("{}: a path on {layer}/{datatype} has no simple outline", top.name))?;
+                    ((layer, datatype), o)
+                }
+                _ => continue,
+            };
+            metal.entry(ld).or_default().push(pts);
+        }
+        for u in found {
+            let Some(shapes) = metal.get(&u.ld) else { continue };
+            let masked: BTreeSet<Ld> = map.entries().filter(|e| e.2 != 0 && u.layers.contains(e.0)).flat_map(|e| e.3.iter().copied()).collect();
+            let cover: Vec<Vec<(i32, i32)>> = masked.iter().filter_map(|ld| metal.get(ld)).flatten().cloned().collect();
+            let left = boolean_any(shapes, &cover, Op::Not).map_err(|e| format!("{}: {}/{}: {e}", top.name, u.ld.0, u.ld.1))?;
+            if let Some(p) = left.first() {
+                let at = (top.name.clone(), p.hull.first().copied().unwrap_or_default());
+                bare.entry(u.ld).or_insert(Bare { pieces: 0, at }).pieces += left.len();
+            }
+        }
+    }
+    Ok(bare)
 }
 
 /// The map's own entries whose target is outside `allowed`, one

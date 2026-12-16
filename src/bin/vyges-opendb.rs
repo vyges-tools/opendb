@@ -128,7 +128,8 @@ commands:
                             [--report <f.json>]
                       The (layer, datatype) pairs a finished layout uses, checked: every pair on
                       the allowed list (--allowed-pairs); no drawn shape on a pair the map sends
-                      UNCOLOURED shapes of a multi-mask layer to (--map with the tech); with
+                      UNCOLOURED shapes of a multi-mask layer to, unless coloured metal of the layer
+                      covers it (--map with the tech); with
                       --check-map, no map target outside the allowed list. Exit 3, REFUSED, on any
                       finding; 2 when no check was asked for or the file holds no shapes.
 
@@ -2266,6 +2267,7 @@ const WRITE_GDS_DESCRIBE: &str = r#"{
     { "name": "--map",    "kind": "input",  "type": "path", "required": true,  "description": "the PDK's KLayout LEF/DEF layer map (.map)" },
     { "name": "--allowed-pairs", "kind": "input", "type": "path", "required": false, "description": "the foundry's allowed GDS layer/datatype pairs, one `L D` per line; map targets outside it are dropped and listed" },
     { "name": "--gds",    "kind": "input",  "type": "path", "required": true,  "repeatable": true, "description": "cell GDS or OASIS (.oas/.oasis); the first file defining a cell wins" },
+    { "name": "--cell-masks", "kind": "input", "type": "path", "required": false, "description": "masks of cell metal the library leaves uncoloured (color-masks --cell-masks), drawn over the placed cells" },
     { "name": "--output", "kind": "output", "type": "path", "required": true,  "description": "output GDS, or OASIS when named .oas/.oasis" }
   ]
 }"#;
@@ -2275,6 +2277,7 @@ const WRITE_GDS_DESCRIBE: &str = r#"{
 fn write_gds(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
     let (mut input, mut lefs, mut def, mut map, mut gds, mut output) = (None, Vec::new(), None, None, Vec::new(), None);
     let mut allowed = None;
+    let mut cover_path: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--input" | "-i" => input = args.next(),
@@ -2283,6 +2286,7 @@ fn write_gds(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
             "--map" => map = args.next(),
             "--allowed-pairs" => allowed = Some(args.next().ok_or("write-gds: --allowed-pairs needs a FILE")?),
             "--gds" => gds.push(args.next().ok_or("write-gds: --gds needs a FILE")?),
+            "--cell-masks" => cover_path = Some(args.next().ok_or("write-gds: --cell-masks needs a FILE")?),
             "--output" | "-o" => output = args.next(),
             "--describe" => {
                 println!("{WRITE_GDS_DESCRIBE}");
@@ -2291,7 +2295,7 @@ fn write_gds(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
             "-h" | "--help" => {
                 diag!("usage: vyges-opendb write-gds (--input <f.odb> | --lef <tech.lef> [--lef <cells.lef>]... --def <f.def>)\n\
                        \x20                       --map <pdk.map> [--allowed-pairs <pairs.txt>]\n\
-                       \x20                       --gds <cells.gds> [--gds <more.gds>]... --output <f.gds|f.oas>");
+                       \x20                       --gds <cells.gds> [--gds <more.gds>]... [--cell-masks <f.txt>] --output <f.gds|f.oas>");
                 return Ok(());
             }
             other => return Err(format!("write-gds: unknown argument: {other}").into()),
@@ -2321,7 +2325,11 @@ fn write_gds(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
             diag!("[WARNING] write-gds: layer map entry outside the allowed pairs dropped: {line}");
         }
     }
-    let so = vyges_opendb::gds::write_gds(&mut db, &map, &gds, &output)?;
+    let cover = match &cover_path {
+        Some(p) => vyges_opendb::masks::parse_cell_masks(&std::fs::read_to_string(p)?).map_err(|e| format!("write-gds: {p}: {e}"))?,
+        None => Vec::new(),
+    };
+    let so = vyges_opendb::gds::write_gds_covered(&mut db, &map, &gds, &cover, &output)?;
     if so.unplaced > 0 {
         diag!("[WARNING] write-gds: {} unplaced instance(s) not streamed", so.unplaced);
     }
@@ -2349,6 +2357,8 @@ const COLOR_MASKS_DESCRIBE: &str = r#"{
     { "name": "--separator", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:PRIORITY,EDGES,LO,HI[,eolmax=N,adjmin=N], a prioritised separator band for colour balance (DBU): facing boundary edges of class EDGES (any, major = long sides, minor = ends, notend = not a line end, which needs eolmax and adjmin) on different polygons, each seeing the other (shielded), with a gap in [LO, HI), prefer opposite masks; a lower PRIORITY is stronger, compared lexicographically; only the phase of a component with no anchor moves" },
     { "name": "--balance", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:WINDOW,STEP,MIN,MAX, a colour-balance rule (window and step DBU, range as fractions): windows stepped over the die area from its lower left, the last backed up to end on it; a component with no anchor flips when that lowers the total area-weighted distance of the windows outside [MIN, MAX] of the mask-1 share of the layer's metal; applied after the separators and over them" },
     { "name": "--special-same-mask", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:MASK, same-colour power stripes: every uncoloured special-wire (power grid) shape on LAYER takes MASK instead of its track's, whatever its fit; pre-coloured shapes are kept and reported where they differ; the same-mask check reports any spacing this breaks" },
+    { "name": "--colour-cell-metal", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER, a two-mask layer on which the cell library leaves its metal uncoloured for whoever places the cells: those boxes join the decomposition as free shapes and their masks go to --cell-masks (required with it)" },
+    { "name": "--cell-masks", "kind": "output", "type": "path", "required": false, "description": "the masks given to uncoloured cell metal, one `LAYER MASK X0 Y0 X1 Y1` line per box (DBU); write-gds --cell-masks draws them" },
     { "name": "--colour-fill", "kind": "flag", "required": false, "description": "fill shapes on the two-mask layers take part in the decomposition as free shapes of their own (no anchor), so the separators and the balance step colour them too; their new masks are written back (every fill is made again, in its order, with its layer and OPC flag)" },
     { "name": "--eol-window", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:SPACE,EOLMAX,ADJMIN,EXT[,toeol][,lenlt=N][,lenge=N] (DBU), a same-mask line-end rule the decomposition holds as a hard constraint: a line end (an edge no longer than EOLMAX, convex corners, neighbouring edges at least ADJMIN) and any shape (toeol: a facing line end) within SPACE outward, widened by EXT along it, take opposite masks" },
     { "name": "--forbidden-spacing", "kind": "option", "type": "string", "required": false, "repeatable": true, "description": "LAYER:WLO,WHI,S,RUN,DLO,DHI (DBU, inclusive), a same-mask forbidden spacing the decomposition holds as a hard constraint: a wire WLO..WHI wide with other metal no more than S away on both sides, and metal DLO..DHI away from its side, take opposite masks; every measurement side to side over a run of at least RUN" },
@@ -2367,6 +2377,7 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
     let mut opts = vyges_opendb::masks::ColourOptions::default();
     let (mut fail_on_findings, mut require_coloured) = (false, false);
     let mut cell_lefs: Vec<String> = Vec::new();
+    let mut cell_masks_out: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--input" | "-i" => input = args.next(),
@@ -2414,6 +2425,10 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
                 opts.balance.entry(l).or_default().push(r);
             }
             "--colour-fill" => opts.colour_fill = true,
+            "--colour-cell-metal" => {
+                opts.colour_cell_metal.insert(args.next().ok_or("color-masks: --colour-cell-metal needs a LAYER")?);
+            }
+            "--cell-masks" => cell_masks_out = Some(args.next().ok_or("color-masks: --cell-masks needs a FILE")?),
             "--special-same-mask" => {
                 let v = args.next().ok_or("color-masks: --special-same-mask needs LAYER:MASK")?;
                 let (l, m) = v.split_once(':').ok_or("color-masks: --special-same-mask wants LAYER:MASK")?;
@@ -2431,7 +2446,7 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
             }
             "-h" | "--help" => {
                 diag!("usage: vyges-opendb color-masks --input <in.odb> [--output <out.odb>] [--lef <tech.lef>]...\n\
-                       \x20                         [--same-mask-spacing LAYER:DBU]... [--cell-lef <cells.lef>]... [--eol-window LAYER:SPACE,EOLMAX,ADJMIN,EXT[,toeol][,lenlt=N][,lenge=N]]... [--forbidden-spacing LAYER:WLO,WHI,S,RUN,DLO,DHI]... [--long-range LAYER:DBU]... [--separator LAYER:PRIORITY,EDGES,LO,HI[,eolmax=N,adjmin=N]]... [--balance LAYER:WINDOW,STEP,MIN,MAX]... [--colour-fill] [--special-same-mask LAYER:MASK]...\n\
+                       \x20                         [--same-mask-spacing LAYER:DBU]... [--cell-lef <cells.lef>]... [--eol-window LAYER:SPACE,EOLMAX,ADJMIN,EXT[,toeol][,lenlt=N][,lenge=N]]... [--forbidden-spacing LAYER:WLO,WHI,S,RUN,DLO,DHI]... [--long-range LAYER:DBU]... [--separator LAYER:PRIORITY,EDGES,LO,HI[,eolmax=N,adjmin=N]]... [--balance LAYER:WINDOW,STEP,MIN,MAX]... [--colour-fill] [--special-same-mask LAYER:MASK]... [--colour-cell-metal LAYER]... [--cell-masks <f.txt>]\n\
                        \x20                         [--check-only] [--parity-only] [--report <f.json>] [--fail-on-findings] [--require-coloured]");
                 return Ok(());
             }
@@ -2439,6 +2454,9 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
         }
     }
     let input = input.ok_or("color-masks: --input <in.odb> required")?;
+    if !opts.colour_cell_metal.is_empty() && !opts.check_only && cell_masks_out.is_none() {
+        return Err("color-masks: --colour-cell-metal needs --cell-masks <f.txt>: the masks have no place in the .odb, and write-gds must draw them".into());
+    }
     let mut db = Db::open(&input)?;
     let mut cell_masks = Vec::new();
     for lef in &cell_lefs {
@@ -2488,6 +2506,9 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
     } else {
         None
     };
+    if let Some(path) = &cell_masks_out {
+        std::fs::write(path, vyges_opendb::masks::write_cell_masks(&rep.cell_masks))?;
+    }
     let json = serde_json::json!({
         "tool": "vyges-opendb",
         "command": "color-masks",
@@ -2517,6 +2538,8 @@ fn color_masks(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
         "shapes": rep.shapes,
         "coloured": rep.coloured,
         "cell_metal_unmasked": rep.cell_metal_unmasked,
+        "cell_metal_coloured": rep.cell_masks.len(),
+        "cell_masks": cell_masks_out,
         "cell_lefs": cell_masks,
         "decomposition": rep.decomposition.iter().map(|(l, d)| (l.clone(), serde_json::json!({
             "polygons": d.polygons, "components": d.components, "flipped": d.flipped,
@@ -2634,6 +2657,7 @@ fn check_gds_layers(mut args: impl Iterator<Item = String>) -> Result<(), Fail> 
         refusals.push(format!("pair {}/{} is not on the allowed list ({} element(s) in {} structure(s))", ld.0, ld.1, u.by_kind.values().sum::<usize>(), u.structures.len()));
     }
     let (mut multi_mask, mut targets, mut uncoloured, mut map_bad) = (Vec::new(), Default::default(), Vec::new(), None);
+    let mut bare: std::collections::BTreeMap<gl::Ld, gl::Bare> = Default::default();
     if let Some(m) = &map {
         let lm = vyges_opendb::gds::LayerMap::parse(&std::fs::read_to_string(m)?)?;
         let db = match &input {
@@ -2657,7 +2681,10 @@ fn check_gds_layers(mut args: impl Iterator<Item = String>) -> Result<(), Fail> 
             diag!("[WARNING] check-gds-layers: the map sends no uncoloured shape of a multi-mask layer anywhere: such a shape is not streamed at all, so the GDS cannot show it; the design-side gate is color-masks --require-coloured");
         }
         uncoloured = gl::uncoloured_found(&census, &targets);
+        bare = gl::uncovered(&gds, &lm, &uncoloured).map_err(|e| format!("check-gds-layers: cover of the uncoloured shapes: {e}"))?;
         for u in &uncoloured {
+            let Some(left) = bare.get(&u.ld) else { continue };
+            diag!("check-gds-layers: pair {}/{}: {} piece(s) under no coloured shape, one in {} at ({}, {})", u.ld.0, u.ld.1, left.pieces, left.at.0, left.at.1.0, left.at.1.1);
             let names: Vec<&str> = u.structures.iter().take(10).map(String::as_str).collect();
             refusals.push(format!(
                 "pair {}/{} holds {} uncoloured shape(s) of multi-mask layer(s) {} (structures: {}{})",
@@ -2694,6 +2721,7 @@ fn check_gds_layers(mut args: impl Iterator<Item = String>) -> Result<(), Fail> 
             "targets": targets.iter().map(|(ld, ls)| serde_json::json!({"layer": ld.0, "datatype": ld.1, "from": ls})).collect::<Vec<_>>(),
             "found": uncoloured.iter().map(|u| serde_json::json!({
                 "layer": u.ld.0, "datatype": u.ld.1, "from": u.layers, "shapes": u.drawn, "structures": u.structures,
+                "pieces_not_covered": bare.get(&u.ld).map_or(0, |b| b.pieces),
             })).collect::<Vec<_>>(),
         })),
         "map_targets_not_allowed": map_bad,

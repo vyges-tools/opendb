@@ -530,3 +530,32 @@ fn fill_takes_part_in_the_colour_balance() {
     assert!(after.iter().zip(&before).all(|(a, b)| a.layer == b.layer && a.rect == b.rect), "order and shapes kept");
     assert_eq!(after.iter().filter(|f| f.mask == 2).count(), d.fills_changed, "the new masks reach the database");
 }
+
+/// Rule: cell metal the library leaves uncoloured joins the colouring only on a layer asked for,
+/// and a wire on an uncoloured pin is one piece of metal with it: both take one mask. Pin A
+/// stripped of its mask sits under net n's wire (track mask 1), close to nothing.
+#[test]
+fn uncoloured_cell_metal_is_coloured_only_where_asked() {
+    let lef = std::env::temp_dir().join(format!("vyges_opendb_bare_pin_{}.lef", std::process::id()));
+    let text = std::fs::read_to_string(fixture("cells.lef")).unwrap();
+    std::fs::write(&lef, text.replace("RECT MASK 2 0.1", "RECT 0.1")).unwrap();
+    let load = || {
+        let mut db = Db::new();
+        db.read_lef(fixture("masks.lef")).unwrap();
+        db.read_lef(&lef).unwrap();
+        db.read_def(fixture("cells.def"), "default").unwrap();
+        db
+    };
+    let rep = masks::colour_masks(&mut load(), &ColourOptions::default()).unwrap();
+    assert_eq!((rep.cell_metal_unmasked, rep.cell_masks.len()), (2, 0));
+    let asked = ColourOptions { colour_cell_metal: ["M1".to_string()].into(), ..ColourOptions::default() };
+    let rep = masks::colour_masks(&mut load(), &asked).unwrap();
+    assert_eq!(rep.cell_metal_unmasked, 0);
+    let got: Vec<_> = rep.cell_masks.iter().map(|c| (c.rect, c.mask)).collect();
+    assert!(got.contains(&([400, 25, 500, 75], 1)), "the pin with its wire: {got:?}");
+    assert!(got.contains(&([550, 525, 650, 575], 2)), "alone: its track's mask: {got:?}");
+    assert_eq!(masks::parse_cell_masks(&masks::write_cell_masks(&rep.cell_masks)).unwrap(), rep.cell_masks);
+    let bad = ColourOptions { colour_cell_metal: ["M3".to_string()].into(), ..ColourOptions::default() };
+    assert!(masks::colour_masks(&mut load(), &bad).is_err(), "not a two-mask layer");
+    let _ = std::fs::remove_file(lef);
+}

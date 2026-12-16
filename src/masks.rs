@@ -895,6 +895,12 @@ pub struct ColourOptions {
     /// way). Pre-coloured shapes are kept, and reported where they differ. Nothing is forced past a
     /// rule: the same-mask check after the pass reports any spacing the choice breaks.
     pub special_same_mask: BTreeMap<String, u8>,
+    /// Two-mask layers on which the cell library leaves its own metal uncoloured (in the cell LEF
+    /// AND the cell layout), for whoever places the cells to colour: each such box joins the
+    /// decomposition as a free shape, one piece of metal with a wire landing on it, and its mask is
+    /// returned ([`ColourReport::cell_masks`]), as the database has no mask per placed box. Never
+    /// guessed for a layer not named here: a LEF may leave out a mask its layout has.
+    pub colour_cell_metal: BTreeSet<String>,
 }
 
 /// What [`colour_masks`] did.
@@ -919,6 +925,50 @@ pub struct ColourReport {
     /// pass cannot hold the routing to their colour (the layout check sees them on the
     /// uncoloured target).
     pub cell_metal_unmasked: usize,
+    /// The masks given to uncoloured cell metal ([`ColourOptions::colour_cell_metal`]), to be drawn
+    /// over it in the layout ([`crate::gds::write_gds_covered`]).
+    pub cell_masks: Vec<CellMask>,
+}
+
+/// One box of cell metal, as placed, and the mask it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellMask {
+    pub layer: String,
+    pub mask: u8,
+    pub rect: [i32; 4],
+}
+
+/// The cover file: one `LAYER MASK X0 Y0 X1 Y1` line per box (DBU), `#` comments.
+#[must_use]
+pub fn write_cell_masks(cells: &[CellMask]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("# masks of cell metal the library leaves uncoloured: LAYER MASK X0 Y0 X1 Y1 (DBU)\n");
+    for c in cells {
+        let [x0, y0, x1, y1] = c.rect;
+        let _ = writeln!(out, "{} {} {x0} {y0} {x1} {y1}", c.layer, c.mask);
+    }
+    out
+}
+
+/// Read what [`write_cell_masks`] writes; a line that is not one is an error naming it.
+pub fn parse_cell_masks(text: &str) -> std::result::Result<Vec<CellMask>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let w: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+        if w.is_empty() {
+            continue;
+        }
+        let bad = || format!("cell masks line {}: want LAYER MASK X0 Y0 X1 Y1, got {line:?}", n + 1);
+        let [layer, mask, coords @ ..] = &w[..] else { return Err(bad()) };
+        let mask: u8 = mask.parse().ok().filter(|m| (1..=3).contains(m)).ok_or_else(bad)?;
+        let v: Vec<i32> = coords.iter().map(|c| c.parse()).collect::<std::result::Result<_, _>>().map_err(|_| bad())?;
+        let rect: [i32; 4] = v.try_into().map_err(|_| bad())?;
+        if rect[0] >= rect[2] || rect[1] >= rect[3] {
+            return Err(bad());
+        }
+        out.push(CellMask { layer: (*layer).to_string(), mask, rect });
+    }
+    Ok(out)
 }
 
 /// One layer's decomposition, counted.
@@ -1068,6 +1118,11 @@ pub fn colour_masks(db: &mut Db, opts: &ColourOptions) -> Result<ColourReport> {
             return Err(crate::Error::Odb(format!("special same mask: {name} has masks 1..={}, not {m}", layer.num_masks)));
         }
     }
+    for name in &opts.colour_cell_metal {
+        if by_name.get(name).is_none_or(|l| l.num_masks != 2) {
+            return Err(crate::Error::Odb(format!("colour cell metal: {name} is not a two-mask layer")));
+        }
+    }
     // The colours the design came in with: the decomposition never flips them.
     let anchors = if opts.check_only || opts.parity_only { Anchors::default() } else { precoloured(db, &by_name)? };
     for net in db.block_get_nets() {
@@ -1089,7 +1144,7 @@ pub fn colour_masks(db: &mut Db, opts: &ColourOptions) -> Result<ColourReport> {
             decompose_block(db, &by_name, &anchors, opts, &mut rep)?;
         }
     }
-    check_block(db, &by_name, &mut rep)?;
+    check_block(db, &by_name, opts, &mut rep)?;
     Ok(rep)
 }
 
@@ -1260,10 +1315,22 @@ fn colour_special_vias(db: &mut Db, by_number: &BTreeMap<i64, &MaskLayer>, rep: 
 
 /// Stage: collect every shape on each multi-mask layer with its mask (routed wires, special
 /// wires, block pins) and check it.
-fn check_block(db: &Db, layers: &BTreeMap<String, MaskLayer>, rep: &mut ColourReport) -> Result<()> {
+fn check_block(db: &Db, layers: &BTreeMap<String, MaskLayer>, opts: &ColourOptions, rep: &mut ColourReport) -> Result<()> {
     let by_number: BTreeMap<i64, &MaskLayer> = layers.values().map(|l| (l.number, l)).collect();
-    let shapes = block_shapes(db, &by_number)?;
-    rep.cell_metal_unmasked = cell_metal(db, &by_number)?.1;
+    let mut shapes = block_shapes(db, &by_number)?;
+    // uncoloured cell metal: on the layers asked for with the mask it was given (none: reported as
+    // any uncoloured shape is), elsewhere only counted
+    let given: BTreeMap<(&str, [i32; 4]), u8> = rep.cell_masks.iter().map(|c| ((c.layer.as_str(), c.rect), c.mask)).collect();
+    rep.cell_metal_unmasked = 0;
+    for (num, mut s) in cell_metal(db, &by_number)?.1 {
+        let name = &by_number[&num].name;
+        if opts.colour_cell_metal.contains(name) {
+            s.mask = given.get(&(name.as_str(), s.rect)).copied().unwrap_or(0);
+            shapes.entry(num).or_default().push(s);
+        } else {
+            rep.cell_metal_unmasked += 1;
+        }
+    }
     for (num, v) in &shapes {
         let layer = by_number[num];
         rep.shapes += v.len();
@@ -1278,7 +1345,7 @@ fn check_block(db: &Db, layers: &BTreeMap<String, MaskLayer>, rep: &mut ColourRe
 /// obstruction boxes with a `MASK`), all but the routed wires fixed. Cell metal is part of the
 /// layer the mask is made from: a wire that lands on a pin is one piece of metal with it and
 /// takes its mask, and every wire keeps the same-mask spacing to it. Cell metal the LEF leaves
-/// uncoloured cannot be placed on a mask here and is counted in [`ColourReport::cell_metal_unmasked`].
+/// uncoloured is not here: [`ColourOptions::colour_cell_metal`] says what becomes of it.
 fn block_shapes(db: &Db, by_number: &BTreeMap<i64, &MaskLayer>) -> Result<BTreeMap<i64, Vec<MaskShape>>> {
     let mut shapes: BTreeMap<i64, Vec<MaskShape>> = BTreeMap::new();
     for net in db.block_get_nets() {
@@ -1332,23 +1399,21 @@ fn block_shapes(db: &Db, by_number: &BTreeMap<i64, &MaskLayer>) -> Result<BTreeM
 /// The net name cell metal with no net (an obstruction, an unconnected pin) is grouped under.
 pub const CELL_METAL: &str = "(cell metal)";
 
-/// Cell metal on the multi-mask layers: the coloured boxes as fixed shapes, and how many boxes the
-/// LEF leaves uncoloured.
-fn cell_metal(db: &Db, by_number: &BTreeMap<i64, &MaskLayer>) -> Result<(Vec<(i64, MaskShape)>, usize)> {
-    let mut out = Vec::new();
-    let mut unmasked = 0;
+/// Cell metal on the multi-mask layers as fixed shapes, each with its layer number.
+type CellShapes = Vec<(i64, MaskShape)>;
+
+/// Cell metal on the multi-mask layers: the boxes the LEF colours, and those it leaves uncoloured.
+fn cell_metal(db: &Db, by_number: &BTreeMap<i64, &MaskLayer>) -> Result<(CellShapes, CellShapes)> {
+    let (mut coloured, mut unmasked) = (Vec::new(), Vec::new());
     for c in db.inst_master_boxes()? {
         if !by_number.contains_key(&c.layer) {
             continue;
         }
-        if c.mask == 0 {
-            unmasked += 1;
-            continue;
-        }
         let net = if c.net.is_empty() { CELL_METAL.to_string() } else { c.net };
-        out.push((c.layer, MaskShape { net, rect: c.rect, mask: c.mask, fixed: true }));
+        let to = if c.mask == 0 { &mut unmasked } else { &mut coloured };
+        to.push((c.layer, MaskShape { net, rect: c.rect, mask: c.mask, fixed: true }));
     }
-    Ok((out, unmasked))
+    Ok((coloured, unmasked))
 }
 
 // ---- stage: decomposition (constraint colouring over polygons) --------------------------------
@@ -1484,6 +1549,22 @@ fn decompose_block(
             }
         }
     }
+    // uncoloured cell metal on the layers asked for, as free shapes seeded with their track's mask
+    // (a preference, as a wire's is); `cell_at[layer]` is where they start, to the end of the list
+    let mut cell_at: BTreeMap<i64, usize> = BTreeMap::new();
+    for (num, mut s) in cell_metal(db, &by_number)?.1 {
+        let layer = by_number[&num];
+        if !opts.colour_cell_metal.contains(&layer.name) {
+            continue;
+        }
+        if let SpecialFit::Track(m) = layer.special_fit(s.rect) {
+            s.mask = m;
+        }
+        s.fixed = false;
+        let v = shapes.entry(num).or_default();
+        cell_at.entry(num).or_insert(v.len());
+        v.push(s);
+    }
     let mut fill_mask: Vec<u8> = fills.iter().map(|f| f.mask).collect();
     // per net: (layer, rect, mask) of every shape the decomposition placed
     let mut placed: BTreeMap<String, Vec<(String, [i32; 4], u8)>> = BTreeMap::new();
@@ -1493,11 +1574,13 @@ fn decompose_block(
         if layer.num_masks != 2 {
             continue;
         }
+        let cells_from = cell_at.get(num).copied().unwrap_or(v.len());
         let anchored: Vec<bool> = v
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(k, s)| {
                 (s.fixed && s.mask != 0)
-                    || anchors.at.get(&(s.net.clone(), layer.name.clone())).is_some_and(|pts| {
+                    || k < cells_from && anchors.at.get(&(s.net.clone(), layer.name.clone())).is_some_and(|pts| {
                         pts.iter().any(|&((x, y), m)| m == s.mask && s.rect[0] <= x && x <= s.rect[2] && s.rect[1] <= y && y <= s.rect[3])
                     })
             })
@@ -1556,7 +1639,13 @@ fn decompose_block(
                 fill_mask[i] = m;
             }
         }
-        for (k, m) in d.mask.iter().enumerate() {
+        for (k, s) in v.iter().enumerate().skip(cells_from) {
+            let mask = d.mask[k].unwrap_or(s.mask);
+            if mask != 0 {
+                rep.cell_masks.push(CellMask { layer: layer.name.clone(), mask, rect: s.rect });
+            }
+        }
+        for (k, m) in d.mask.iter().enumerate().take(cells_from) {
             let Some(m) = *m else { continue };
             if v[k].fixed || v[k].net == FILL {
                 continue;

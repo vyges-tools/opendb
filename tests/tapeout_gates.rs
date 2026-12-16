@@ -207,3 +207,74 @@ fn a_run_that_checks_nothing_is_exit_2() {
     std::fs::write(&empty, b).unwrap();
     assert_eq!(run(&["check-gds-layers", "--gds", s(&empty), "--allowed-pairs", "/dev/null"]).0, 2);
 }
+
+/// One instance of the CM cell; its obstruction the cell LEF leaves uncoloured moved to the fifth
+/// M1 track (mask 1 by parity), 50 from the cell's own mask 1 metal. With its cell layout: the pin
+/// and the coloured metal on their masks, that one box on M1's uncoloured pair (10/0).
+fn cell_design(name: &str) -> (PathBuf, PathBuf) {
+    use vyges_layout::gds::{Cell, Element, Library};
+    let lef = std::fs::read_to_string(fixture("cells.lef")).unwrap();
+    let (from, to) = ("RECT 0.25 0.525 0.35 0.575", "RECT 0.25 0.425 0.35 0.475");
+    assert!(lef.contains(from), "fixture changed");
+    let l = tmp(&format!("{name}.lef"));
+    std::fs::write(&l, lef.replace(from, to)).unwrap();
+    let odb = tmp(&format!("{name}.odb"));
+    let (rc, _, err) = run(&["import", "--lef", &fixture("masks.lef"), "--lef", s(&l), "--def", &fixture("cells.def"), "--output", s(&odb)]);
+    assert_eq!(rc, 0, "{err}");
+    let shape = |datatype, r: [i32; 4]| Element::Boundary { layer: 10, datatype, pts: vec![(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3]), (r[0], r[1])] };
+    let cm = Cell { name: "CM".into(), elements: vec![shape(2, [100, 25, 200, 75]), shape(1, [250, 325, 350, 375]), shape(0, [250, 425, 350, 475])] };
+    let gds = tmp(&format!("{name}.cells.gds"));
+    Library { cells: vec![cm], ..Library::default() }.save(s(&gds)).unwrap();
+    (odb, gds)
+}
+
+// Rule (tapeout): a cell library may leave a layer's metal uncoloured, for whoever places the cell
+// to colour; every such shape must then lie under coloured metal. The box gets the mask its own
+// neighbour leaves it (2: mask 1 metal is 50 away, under the same-mask spacing given, though its
+// track says 1), and the layout with that mask drawn over the cell is clean. Without the cover, or
+// with one that is short of the shape by a strip, it is refused.
+#[test]
+fn uncoloured_cell_metal_is_coloured_where_placed_and_its_cover_is_checked() {
+    let (odb, cells) = cell_design("cover");
+    let (out, masks) = (tmp("cover.col.odb"), tmp("cover.masks"));
+    let base = ["color-masks", "--input", s(&odb), "--output", s(&out), "--same-mask-spacing", "M1:100", "--colour-cell-metal", "M1"];
+    let (rc, _, err) = run(&base);
+    assert_ne!(rc, 0, "nowhere to put the masks is an error: {err}");
+    let mut a = base.to_vec();
+    a.extend(["--cell-masks", s(&masks), "--require-coloured"]);
+    let (rc, o, err) = run(&a);
+    assert_eq!(rc, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&o).unwrap();
+    assert_eq!((&v["cell_metal_coloured"], &v["cell_metal_unmasked"]), (&serde_json::json!(1), &serde_json::json!(0)));
+    let text = std::fs::read_to_string(&masks).unwrap();
+    assert_eq!(text.lines().last(), Some("M1 2 550 425 650 475"), "{text}");
+    let check = |cover: Option<&str>, name: &str| {
+        let gds = tmp(&format!("{name}.gds"));
+        let mut a = vec!["write-gds", "--input", s(&out), "--map", &fixture("masks.map"), "--gds", s(&cells), "--output", s(&gds)].into_iter().map(String::from).collect::<Vec<_>>();
+        if let Some(c) = cover {
+            let f = tmp(&format!("{name}.masks"));
+            std::fs::write(&f, c).unwrap();
+            a.extend(["--cell-masks".to_string(), s(&f).to_string()]);
+        }
+        let (rc, _, err) = run(&a.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(rc, 0, "{err}");
+        let (rc, o, err) = run(&["check-gds-layers", "--gds", s(&gds), "--map", &fixture("masks.map"), "--lef", &fixture("masks.lef")]);
+        (rc, serde_json::from_str::<serde_json::Value>(&o).unwrap(), err)
+    };
+    let (rc, v, err) = check(None, "cover-none");
+    assert_eq!(rc, 3, "{err}");
+    assert_eq!(v["uncoloured"]["found"][0]["pieces_not_covered"], 1);
+    let (rc, _, err) = check(Some("M1 2 550 425 649 475\n"), "cover-short");
+    assert_eq!(rc, 3, "a strip 1 wide is bare: {err}");
+    let (rc, v, err) = check(Some(&text), "cover-full");
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!((&v["uncoloured"]["found"][0]["shapes"], &v["uncoloured"]["found"][0]["pieces_not_covered"]), (&serde_json::json!(1), &serde_json::json!(0)));
+    // another layer's coloured metal in the same place covers nothing
+    let (rc, _, err) = check(Some("M2 2 550 425 650 475\n"), "cover-other");
+    assert_eq!(rc, 3, "{err}");
+    // a line that is no mask is refused, not skipped
+    let f = tmp("cover-bad.masks");
+    std::fs::write(&f, "M1 0 550 425 650 475\n").unwrap();
+    let (rc, _, err) = run(&["write-gds", "--input", s(&out), "--map", &fixture("masks.map"), "--gds", s(&cells), "--cell-masks", s(&f), "--output", s(&tmp("cover-bad.gds"))]);
+    assert_ne!(rc, 0, "{err}");
+}

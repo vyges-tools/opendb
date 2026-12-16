@@ -556,6 +556,20 @@ pub struct StreamOut {
 ///
 /// One stage per step of the reference stream-out, in its order; see the module doc.
 pub fn write_gds(db: &mut Db, map: &LayerMap, cell_gds: &[impl AsRef<Path>], out: impl AsRef<Path>) -> Result<StreamOut> {
+    write_gds_covered(db, map, cell_gds, &[], out)
+}
+
+/// [`write_gds`], with `cover` drawn in the top structure: the masks the colour step gave to cell
+/// metal the library leaves uncoloured ([`crate::masks::ColourReport::cell_masks`]). A cell is
+/// drawn once and placed many times, each placement with masks of its own, so the mask goes over
+/// the cell and not into it.
+pub fn write_gds_covered(
+    db: &mut Db,
+    map: &LayerMap,
+    cell_gds: &[impl AsRef<Path>],
+    cover: &[crate::masks::CellMask],
+    out: impl AsRef<Path>,
+) -> Result<StreamOut> {
     let cells = read_cell_gds(db, cell_gds)?;
     let top = db.block_name();
     let (lib, k) = create_library(db, &cells, &top)?;
@@ -565,6 +579,7 @@ pub fn write_gds(db: &mut Db, map: &LayerMap, cell_gds: &[impl AsRef<Path>], out
     stream_routing(db, map, k, &mut els, &mut so)?;
     stream_pins(db, map, k, &mut els, &mut so)?;
     stream_fills(db, map, k, &mut els, &mut so)?;
+    stream_cell_cover(db, map, k, cover, &mut els, &mut so)?;
     stream_die_area(db, map, k, &mut els, &mut so)?;
     db.gds_create_structure(lib, &top)?;
     db.gds_add(lib, &top, &els)?;
@@ -792,6 +807,20 @@ fn port_label_boxes<'a>(layers: &'a HashMap<i64, (String, bool)>, boxes: &[(Box4
         }
     }
     last.into_iter().map(|((name, _), b)| (name, b)).collect()
+}
+
+/// The masks of uncoloured cell metal, drawn over the placed cells as wiring (NET) of their layer.
+fn stream_cell_cover(db: &Db, map: &LayerMap, k: i32, cover: &[crate::masks::CellMask], els: &mut Vec<GdsElement>, so: &mut StreamOut) -> Result<()> {
+    let layers = layer_table(db)?;
+    let number: HashMap<&str, i64> = layers.names.iter().map(|(n, (name, _))| (name.as_str(), *n)).collect();
+    for c in cover {
+        let Some(&n) = number.get(c.layer.as_str()) else {
+            return Err(Error::Odb(format!("cell masks: the design has no layer {}", c.layer)));
+        };
+        let b = scale_box((n, c.rect[0], c.rect[1], c.rect[2], c.rect[3]), k)?;
+        stream_box(map, &layers, "NET", b, c.mask, els, so);
+    }
+    Ok(())
 }
 
 /// The die outline as one polygon on each DIEAREA target.
