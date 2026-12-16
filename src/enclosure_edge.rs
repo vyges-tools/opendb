@@ -35,9 +35,7 @@
 //!   `w` (closed). A strict reading would make `NOCONCAVECORNER 0` say nothing; closed, it forbids
 //!   a concave corner touching the extended edge, which is what a rule of 0 can mean.
 //! * Cuts are the via cuts of routed wires and special wires; cuts inside library cells are the
-//!   library's and are not collected. ⚠️ Of a special wire's vias only the DEF-defined (block)
-//!   vias are decomposed by the binding ([`Db::swire_boxes`]); a LEF via placed in a special wire
-//!   is not collected (power-grid vias are normally generated, so block vias). A cut the metal above does not cover is reported once
+//!   library's and are not collected. A cut the metal above does not cover is reported once
 //!   ([`EeFinding::NotEnclosed`]) and not measured further.
 
 #![deny(clippy::unwrap_used)]

@@ -445,7 +445,7 @@ impl ViaMask {
     }
 }
 
-/// One block-via box of a net's special wiring ([`Db::special_vias`]), addressed for
+/// One via box (a design via or a technology via) of a net's special wiring ([`Db::special_vias`]), addressed for
 /// [`Db::set_special_via_masks`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecialVia {
