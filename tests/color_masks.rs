@@ -559,3 +559,44 @@ fn uncoloured_cell_metal_is_coloured_only_where_asked() {
     assert!(masks::colour_masks(&mut load(), &bad).is_err(), "not a two-mask layer");
     let _ = std::fs::remove_file(lef);
 }
+
+/// Rule: an obstruction of a BLOCK master that the LEF leaves uncoloured is an area to keep out of,
+/// as large as the block, and no metal: it is neither coloured (the layout writer would draw a plate
+/// over a memory, shorting every wire in it) nor counted as metal without a mask. The same boxes on
+/// a CORE cell are its own metal, and are.
+#[test]
+fn a_blocks_obstruction_is_no_metal_to_colour() {
+    let text = std::fs::read_to_string(fixture("cells.lef")).unwrap();
+    let obs = "    OBS\n        LAYER M1 ;\n        RECT 0.0 0.0 0.3 0.3 ;\n    END\n";
+    let run = |class: &str| {
+        let lef = std::env::temp_dir().join(format!("vyges_opendb_obs_{class}_{}.lef", std::process::id()));
+        let mut out = String::new();
+        let mut inside = false;
+        for l in text.lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            match f.as_slice() {
+                ["CLASS", ..] => { out += &format!("    CLASS {class} ;\n"); continue }
+                ["OBS", ..] => { inside = true; continue }
+                ["END"] if inside => { inside = false; continue }
+                _ if inside => continue,
+                ["END", m] if text.contains(&format!("MACRO {m}")) => out += obs,
+                _ => {}
+            }
+            out += l;
+            out.push('\n');
+        }
+        std::fs::write(&lef, out).unwrap();
+        let mut db = Db::new();
+        db.read_lef(fixture("masks.lef")).unwrap();
+        db.read_lef(&lef).unwrap();
+        db.read_def(fixture("cells.def"), "default").unwrap();
+        let _ = std::fs::remove_file(&lef);
+        let boxes = db.inst_master_boxes().unwrap().into_iter().filter(|c| c.obstruction).count();
+        let left = masks::colour_masks(&mut db, &ColourOptions::default()).unwrap().cell_metal_unmasked;
+        let asked = ColourOptions { colour_cell_metal: ["M1".to_string()].into(), ..ColourOptions::default() };
+        (boxes, left, masks::colour_masks(&mut db, &asked).unwrap().cell_masks.len())
+    };
+    let (boxes, left, drawn) = run("CORE");
+    assert!(boxes > 0 && left >= boxes && drawn >= boxes, "a core cell's are metal: {:?}", (boxes, left, drawn));
+    assert_eq!(run("BLOCK"), (boxes, left - boxes, drawn - boxes), "a block's are not");
+}

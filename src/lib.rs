@@ -366,6 +366,8 @@ pub struct CellBox {
     /// The LEF mask (0: none).
     pub mask: u8,
     pub obstruction: bool,
+    /// An obstruction of a BLOCK master (a memory): an area to keep out of, not metal to draw.
+    pub keep_out: bool,
     /// The connected net of a pin box; empty for an obstruction or an unconnected pin.
     pub net: String,
 }
@@ -2517,6 +2519,7 @@ impl Db {
                 rect: [c[1] as i32, c[2] as i32, c[3] as i32, c[4] as i32],
                 mask: c[5] as u8,
                 obstruction: c[6] != 0,
+                keep_out: c[6] == 2,
                 net,
             })
             .collect())

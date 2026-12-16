@@ -1403,10 +1403,12 @@ pub const CELL_METAL: &str = "(cell metal)";
 type CellShapes = Vec<(i64, MaskShape)>;
 
 /// Cell metal on the multi-mask layers: the boxes the LEF colours, and those it leaves uncoloured.
+/// ⛔ An uncoloured obstruction of a BLOCK is neither: it is a box over the whole block to keep wires
+/// out, and colouring it would draw a plate over a memory that shorts every wire in it.
 fn cell_metal(db: &Db, by_number: &BTreeMap<i64, &MaskLayer>) -> Result<(CellShapes, CellShapes)> {
     let (mut coloured, mut unmasked) = (Vec::new(), Vec::new());
     for c in db.inst_master_boxes()? {
-        if !by_number.contains_key(&c.layer) {
+        if !by_number.contains_key(&c.layer) || (c.keep_out && c.mask == 0) {
             continue;
         }
         let net = if c.net.is_empty() { CELL_METAL.to_string() } else { c.net };
