@@ -194,14 +194,17 @@ pub fn not_allowed(c: &Census, allowed: &BTreeSet<Ld>) -> Vec<Ld> {
 }
 
 /// The pairs `map` sends an uncoloured shape of each layer in `multi_mask` to: its entries for
-/// that layer without a mask, any purpose, minus every pair some masked entry (of any layer) also
-/// targets — a pair that also receives coloured shapes cannot tell the two apart. Each pair with
-/// the layers that send uncoloured shapes there.
+/// that layer without a mask, of any purpose that draws metal, minus every pair some masked entry
+/// (of any layer) also targets — a pair that also receives coloured shapes cannot tell the two
+/// apart. Each pair with the layers that send uncoloured shapes there. A keep-out (`BLOCKAGE`,
+/// `BLOCKAGEFILL`, `LEFOBS`) is an area without metal and needs no mask: a memory's layout holds one
+/// per layer, as large as the memory.
 pub fn uncoloured_targets(map: &LayerMap, multi_mask: &BTreeSet<String>) -> BTreeMap<Ld, BTreeSet<String>> {
     let masked: BTreeSet<Ld> = map.entries().filter(|e| e.2 != 0).flat_map(|e| e.3.iter().copied()).collect();
     let mut out: BTreeMap<Ld, BTreeSet<String>> = BTreeMap::new();
-    for (layer, _purpose, mask, lds) in map.entries() {
-        if mask != 0 || !multi_mask.contains(layer) {
+    for (layer, purpose, mask, lds) in map.entries() {
+        let keep_out = purpose.starts_with("BLOCKAGE") || purpose == "LEFOBS";
+        if mask != 0 || keep_out || !multi_mask.contains(layer) {
             continue;
         }
         for ld in lds.iter().filter(|ld| !masked.contains(ld)) {
@@ -437,6 +440,15 @@ mod tests {
         let found = uncoloured_found(&c, &t);
         assert_eq!(found.iter().map(|u| (u.ld, u.drawn)).collect::<Vec<_>>(), [((10, 0), 2), ((20, 0), 1)]);
         assert_eq!(found[0].layers.iter().collect::<Vec<_>>(), ["M1"]);
+    }
+
+    // Rule: a keep-out is no metal, so a shape on its pair is not uncoloured metal; a pair metal is
+    // sent to as well stays checked.
+    #[test]
+    fn a_keep_out_needs_no_mask() {
+        let map = LayerMap::parse("M1 NET 10 0\nM1 BLOCKAGEFILL 10 2\nM1 BLOCKAGE,LEFOBS 10 3\nM1 NET:MASK:1 10 1\nM2 LEFOBS,NET 20 0\n").unwrap();
+        let mm: BTreeSet<String> = ["M1".to_string(), "M2".to_string()].into();
+        assert_eq!(uncoloured_targets(&map, &mm).keys().copied().collect::<Vec<_>>(), [(10, 0), (20, 0)]);
     }
 
     // The map's own targets outside the allowed list, each named by its entry.
