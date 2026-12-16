@@ -419,17 +419,59 @@ pub fn turns_left(prev: &Edge, edge: &Edge) -> bool {
     a.0 * b.1 - a.1 * b.0 > 0
 }
 
-/// Merged polygons' edges and maximal rectangles of a set of rectangles.
-fn merge(rects: &[Rect]) -> (Vec<Vec<Vec<(Point, Point)>>>, Vec<Vec<Rect>>) {
-    let g = Grid::new(rects);
-    let mut loops = Vec::new();
-    let mut maxr = Vec::new();
-    for comp in g.components() {
-        let r = Region { g: &g, cells: comp.into_iter().collect() };
-        loops.push(r.loops());
-        maxr.push(r.max_rects());
+/// The boundary loops of one polygon.
+type Loops = Vec<Vec<(Point, Point)>>;
+
+/// The rectangles grouped so that any two that touch (a shared corner included) are together.
+fn touching_groups(rects: &[Rect]) -> Vec<Vec<Rect>> {
+    let mut order: Vec<Rect> = rects.to_vec();
+    order.sort_unstable();
+    let mut group: Vec<usize> = (0..order.len()).collect();
+    fn find(g: &mut [usize], mut x: usize) -> usize {
+        while g[x] != x {
+            g[x] = g[g[x]];
+            x = g[x];
+        }
+        x
     }
-    (loops, maxr)
+    let mut active: Vec<usize> = Vec::new();
+    for k in 0..order.len() {
+        let r = order[k];
+        active.retain(|&a| order[a][2] >= r[0]);
+        for &a in &active {
+            if order[a][1] <= r[3] && r[1] <= order[a][3] {
+                let (x, y) = (find(&mut group, a), find(&mut group, k));
+                group[x.max(y)] = x.min(y);
+            }
+        }
+        active.push(k);
+    }
+    let mut out: BTreeMap<usize, Vec<Rect>> = BTreeMap::new();
+    for (k, &r) in order.iter().enumerate() {
+        out.entry(find(&mut group, k)).or_default().push(r);
+    }
+    out.into_values().collect()
+}
+
+/// Merged polygons' edges and maximal rectangles of a set of rectangles, the polygons in the
+/// order of their leftmost column's lowest point.
+///
+/// Each group of touching rectangles gets a grid of its own. One grid over all of them costs the
+/// square of their number for every polygon, and the metal of all the cells that belongs to no
+/// net comes here as one set.
+fn merge(rects: &[Rect]) -> (Vec<Loops>, Vec<Vec<Rect>>) {
+    let mut polys: Vec<(Point, Loops, Vec<Rect>)> = Vec::new();
+    for group in touching_groups(rects) {
+        let g = Grid::new(&group);
+        for comp in g.components() {
+            let (i, j) = comp[0];
+            let at = (g.xs[i], g.ys[j]);
+            let r = Region { g: &g, cells: comp.into_iter().collect() };
+            polys.push((at, r.loops(), r.max_rects()));
+        }
+    }
+    polys.sort_by_key(|p| p.0);
+    polys.into_iter().map(|(_, l, m)| (l, m)).unzip()
 }
 
 impl LayerModel {
@@ -493,6 +535,35 @@ mod tests {
 
     fn s(net: usize, rect: Rect) -> Shape {
         Shape { net, rect, fixed: false }
+    }
+
+    /// Grouping first changes the cost, not the result: the same polygons, in the same order, as
+    /// one grid over every rectangle.
+    #[test]
+    fn grouping_the_rectangles_first_changes_nothing() {
+        let whole = |rects: &[Rect]| -> (Vec<Loops>, Vec<Vec<Rect>>) {
+            let g = Grid::new(rects);
+            let comps = g.components();
+            comps.into_iter().map(|c| Region { g: &g, cells: c.into_iter().collect() }).map(|r| (r.loops(), r.max_rects())).unzip()
+        };
+        let mut seed = 7u32;
+        let mut next = |n: i32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as i32 % n
+        };
+        let mut several = 0;
+        for _ in 0..300 {
+            let rects: Vec<Rect> = (0..12)
+                .map(|_| {
+                    let (x, y) = (next(12), next(12));
+                    [x, y, x + 1 + next(4), y + 1 + next(4)]
+                })
+                .collect();
+            let got = merge(&rects);
+            assert_eq!(got, whole(&rects), "{rects:?}");
+            several += usize::from(got.0.len() > 2);
+        }
+        assert!(several > 100, "most cases have several polygons: {several}");
     }
 
     /// A T: its maximal rectangles are the bar and the full-height stem; its boundary is one
