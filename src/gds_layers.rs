@@ -232,6 +232,37 @@ pub fn uncoloured_found(c: &Census, targets: &BTreeMap<Ld, BTreeSet<String>>) ->
         .collect()
 }
 
+type Ring = Vec<(i32, i32)>;
+
+/// A path of full `width` with flush ends as one rectangle per segment, each run on over the
+/// corner where it meets the next. `None` for a slanted segment or a path that draws nothing. An
+/// odd width's extra unit goes to the upper or right side.
+fn path_rects(width: i32, pts: &[(i32, i32)]) -> Option<Vec<Ring>> {
+    let mut line = pts.to_vec();
+    line.dedup();
+    if width <= 0 || line.len() < 2 {
+        return None;
+    }
+    let (lo, hi) = (width / 2, width - width / 2);
+    let last = line.len() - 2;
+    line.windows(2)
+        .enumerate()
+        .map(|(i, w)| {
+            let (a, b) = (w[0], w[1]);
+            if a.0 != b.0 && a.1 != b.1 {
+                return None;
+            }
+            let span = |a: i32, b: i32| {
+                let (bend_a, bend_b) = (i > 0, i < last);
+                let (low, bend_low, high, bend_high) = if a < b { (a, bend_a, b, bend_b) } else { (b, bend_b, a, bend_a) };
+                (if bend_low { low - lo } else { low }, if bend_high { high + hi } else { high })
+            };
+            let ((x0, x1), (y0, y1)) = if a.1 == b.1 { (span(a.0, b.0), (a.1 - lo, a.1 + hi)) } else { ((a.0 - lo, a.0 + hi), span(a.1, b.1)) };
+            Some(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)])
+        })
+        .collect()
+}
+
 /// Uncoloured metal no coloured shape covers, on one pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bare {
@@ -248,7 +279,7 @@ pub struct Bare {
 /// ([`Bare`]); a covered pair is left out. `Err` when the metal cannot be read exactly (an unknown
 /// cover is never taken for one).
 pub fn uncovered(path: impl AsRef<Path>, map: &LayerMap, found: &[Uncoloured]) -> Result<BTreeMap<Ld, Bare>, String> {
-    use vyges_layout::{boolean::Op, boolean_any::boolean_any, flatten::flatten, gds::Element, gds::Library, path::outline};
+    use vyges_layout::{boolean::Op, boolean_any::boolean_any, flatten::flatten, gds::Element, gds::Library};
     let mut bare: BTreeMap<Ld, Bare> = BTreeMap::new();
     if found.is_empty() {
         return Ok(bare);
@@ -264,23 +295,22 @@ pub fn uncovered(path: impl AsRef<Path>, map: &LayerMap, found: &[Uncoloured]) -
         })
         .collect();
     for top in lib.cells.iter().filter(|c| !placed.contains(c.name.as_str())) {
-        let mut metal: BTreeMap<Ld, Vec<Vec<(i32, i32)>>> = BTreeMap::new();
+        let mut metal: BTreeMap<Ld, Vec<Ring>> = BTreeMap::new();
         for e in flatten(&lib, &top.name)?.elements {
-            let (ld, pts) = match e {
-                Element::Boundary { layer, datatype, pts } => ((layer, datatype), pts),
-                Element::Box { layer, boxtype, pts } => ((layer, boxtype), pts),
+            match e {
+                Element::Boundary { layer, datatype, pts } => metal.entry((layer, datatype)).or_default().push(pts),
+                Element::Box { layer, boxtype, pts } => metal.entry((layer, boxtype)).or_default().push(pts),
                 Element::Path { layer, datatype, width, pts } => {
-                    let o = outline(width, &pts).ok_or_else(|| format!("{}: a path on {layer}/{datatype} has no simple outline", top.name))?;
-                    ((layer, datatype), o)
+                    let rects = path_rects(width, &pts).ok_or_else(|| format!("{}: a path on {layer}/{datatype} is slanted, or draws nothing", top.name))?;
+                    metal.entry((layer, datatype)).or_default().extend(rects);
                 }
-                _ => continue,
-            };
-            metal.entry(ld).or_default().push(pts);
+                _ => {}
+            }
         }
         for u in found {
             let Some(shapes) = metal.get(&u.ld) else { continue };
             let masked: BTreeSet<Ld> = map.entries().filter(|e| e.2 != 0 && u.layers.contains(e.0)).flat_map(|e| e.3.iter().copied()).collect();
-            let cover: Vec<Vec<(i32, i32)>> = masked.iter().filter_map(|ld| metal.get(ld)).flatten().cloned().collect();
+            let cover: Vec<Ring> = masked.iter().filter_map(|ld| metal.get(ld)).flatten().cloned().collect();
             let left = boolean_any(shapes, &cover, Op::Not).map_err(|e| format!("{}: {}/{}: {e}", top.name, u.ld.0, u.ld.1))?;
             if let Some(p) = left.first() {
                 let at = (top.name.clone(), p.hull.first().copied().unwrap_or_default());
@@ -374,6 +404,18 @@ mod tests {
         assert_eq!(not_allowed(&c, &allowed), [(15, 52)]);
         let all: BTreeSet<Ld> = [(15, 0), (15, 20), (15, 52)].into();
         assert!(not_allowed(&c, &all).is_empty());
+    }
+
+    // A path is its segments, flush at its ends and square at a bend; a slanted one has no exact
+    // outline on the grid and is refused, not approximated.
+    #[test]
+    fn a_path_is_read_as_its_segments() {
+        let ring = |x0, y0, x1, y1| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+        assert_eq!(path_rects(10, &[(0, 0), (100, 0)]), Some(vec![ring(0, -5, 100, 5)]));
+        assert_eq!(path_rects(10, &[(0, 0), (100, 0), (100, 50)]), Some(vec![ring(0, -5, 105, 5), ring(95, -5, 105, 50)]));
+        assert_eq!(path_rects(10, &[(100, 50), (100, 0), (0, 0)]), Some(vec![ring(95, -5, 105, 50), ring(0, -5, 105, 5)]));
+        assert_eq!(path_rects(10, &[(0, 0), (100, 50)]), None);
+        assert_eq!(path_rects(10, &[(0, 0), (0, 0)]), None);
     }
 
     // Rule: on a multi-mask layer an uncoloured shape goes to the map's entries WITHOUT a mask
