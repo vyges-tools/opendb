@@ -409,7 +409,7 @@ fn net_name<'a>(model: &LayerModel, pin: usize, nets: &'a [String]) -> &'a str {
 
 /// The checker's `queryMaxRectangle`: every max rectangle of the layer touching `q`.
 fn query_max_rectangle(model: &LayerModel, q: &Rect) -> Vec<usize> {
-    (0..model.rects.len()).filter(|&k| intersects(&model.rects[k].rect, q)).collect()
+    model.rects_touching(q)
 }
 
 /// drt `checkForbiddenSpc_queryBox`: the band beside `rect` at `[min, max]` from it, above
@@ -686,7 +686,7 @@ pub fn check_metal_end_of_line_ext(
     vyt!("VYT EX_EDGE len={} ext={}", ed.len(), ext);
     let ext_rect = get_metal_eol_ext_rect(model, e, ext);
     let query = get_metal_eol_ext_query_region(ed.dir(), &ext_rect, con.spacing + con.find_max());
-    let results: Vec<usize> = (0..model.edges.len()).filter(|&k| intersects(&model.edges[k].rect(), &query)).collect();
+    let results = model.edges_touching(&query);
     vyt!("VYT EX_EDGE extRect={} query={} n={}", r4(&ext_rect), r4(&query), results.len());
     for k in results {
         check_metal_end_of_line_ext_helper(model, e, k, &ext_rect, &query, con, ci, nets, out);
@@ -1027,7 +1027,7 @@ fn check_metal_end_of_line_eol_has_eol(
     out: &mut BTreeSet<Marker>,
 ) {
     let query = check_metal_end_of_line_eol_has_eol_get_query_box(model, e, con);
-    let results: Vec<usize> = (0..model.edges.len()).filter(|&k| intersects(&model.edges[k].rect(), &query)).collect();
+    let results = model.edges_touching(&query);
     vyt!("VYT EL_QUERY query={} n={}", r4(&query), results.len());
     for k in results {
         check_metal_end_of_line_eol_has_eol_check(model, e, k, &query, con, has_route, ci, nets, out);

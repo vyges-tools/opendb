@@ -16,7 +16,8 @@
 //! Shapes that touch only at a corner are separate pins. Coordinates are DBU; a rectangle is
 //! `[x0, y0, x1, y1]`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 pub type Rect = [i32; 4];
 pub type Point = (i32, i32);
@@ -128,6 +129,57 @@ pub struct LayerModel {
     /// Per net, its route (not fixed) shapes (drt `gcNet::getPolygons(layer, false)`, for the
     /// end-of-line check's `hasRoute`).
     pub route_shapes: BTreeMap<usize, Vec<Rect>>,
+    /// Lookup grids over `rects` and `edges`, built at the first query. The model is not changed
+    /// after that.
+    pub(crate) rect_bins: OnceLock<RectBins>,
+    pub(crate) edge_bins: OnceLock<RectBins>,
+}
+
+/// A grid of square bins over a list of rectangles: which of them touch a query rectangle, without
+/// reading the whole list.
+#[derive(Debug, Clone, Default)]
+pub struct RectBins {
+    size: i32,
+    bins: HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl RectBins {
+    /// About one bin per rectangle over the area they span.
+    fn new(rects: impl Iterator<Item = Rect> + Clone) -> RectBins {
+        let (mut b, mut n) = ([i32::MAX, i32::MAX, i32::MIN, i32::MIN], 0u32);
+        for r in rects.clone() {
+            b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+            n += 1;
+        }
+        if n == 0 {
+            return RectBins { size: 1, bins: HashMap::new() };
+        }
+        let (w, h) = (f64::from(b[2]) - f64::from(b[0]), f64::from(b[3]) - f64::from(b[1]));
+        // the larger side bounds it too: rectangles in one row span no area
+        let size = ((w * h / f64::from(n)).sqrt()).max(w.max(h) / f64::from(n)).clamp(1.0, 1e9).ceil() as i32;
+        let mut out = RectBins { size, bins: HashMap::new() };
+        for (k, r) in rects.enumerate() {
+            for at in out.span(&r) {
+                out.bins.entry(at).or_default().push(k as u32);
+            }
+        }
+        out
+    }
+
+    /// The bins `r` touches. The corners of a query may come in either order.
+    fn span(&self, r: &Rect) -> impl Iterator<Item = (i32, i32)> {
+        let (x0, x1) = (r[0].min(r[2]).div_euclid(self.size), r[0].max(r[2]).div_euclid(self.size));
+        let (y0, y1) = (r[1].min(r[3]).div_euclid(self.size), r[1].max(r[3]).div_euclid(self.size));
+        (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+    }
+
+    /// The rectangles in the bins of `q`, in list order, each once: a superset of those touching it.
+    fn near(&self, q: &Rect) -> Vec<usize> {
+        let mut v: Vec<usize> = self.span(q).filter_map(|at| self.bins.get(&at)).flatten().map(|&k| k as usize).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
 }
 
 // ---- rectangle helpers (boost polygon / gtl semantics) -------------------------------------------
@@ -287,12 +339,33 @@ impl Grid {
 /// A component as its own cell set, for boundary and maximal-rectangle extraction.
 struct Region<'g> {
     g: &'g Grid,
-    cells: BTreeSet<(usize, usize)>,
+    /// The cells, sorted.
+    cells: Vec<(usize, usize)>,
+    /// The first column and row of the cells' box, and how many it has of each.
+    i0: usize,
+    j0: usize,
+    w: usize,
+    h: usize,
+    /// The box's cells, column by column: which are the region's.
+    inside: Vec<bool>,
 }
 
-impl Region<'_> {
+impl<'g> Region<'g> {
+    /// `cells` as [`Grid::components`] gives them: sorted, at least one.
+    fn new(g: &'g Grid, cells: Vec<(usize, usize)>) -> Region<'g> {
+        let (i0, i1) = (cells[0].0, cells[cells.len() - 1].0);
+        let (j0, j1) = cells.iter().fold((usize::MAX, 0), |(a, b), c| (a.min(c.1), b.max(c.1)));
+        let (w, h) = (i1 - i0 + 1, j1 - j0 + 1);
+        let mut inside = vec![false; w * h];
+        for &(i, j) in &cells {
+            inside[(i - i0) * h + j - j0] = true;
+        }
+        Region { g, cells, i0, j0, w, h, inside }
+    }
+
     fn has(&self, i: isize, j: isize) -> bool {
-        i >= 0 && j >= 0 && self.cells.contains(&(i as usize, j as usize))
+        let (a, b) = (i - self.i0 as isize, j - self.j0 as isize);
+        a >= 0 && b >= 0 && (a as usize) < self.w && (b as usize) < self.h && self.inside[a as usize * self.h + b as usize]
     }
 
     /// Boundary loops, each a list of maximal straight edges `(from, to)`, interior on the left.
@@ -317,7 +390,10 @@ impl Region<'_> {
             }
         }
         let mut loops = Vec::new();
-        while let Some((&start, _)) = out_of.iter().find(|(_, v)| !v.is_empty()) {
+        // edges are only taken out, so the first point with one left never moves back
+        let mut from = (i32::MIN, i32::MIN);
+        while let Some((&start, _)) = out_of.range(from..).find(|(_, v)| !v.is_empty()) {
+            from = start;
             let mut unit: Vec<(Point, Point)> = Vec::new();
             let mut at = start;
             let mut came: Option<Point> = None;
@@ -349,47 +425,47 @@ impl Region<'_> {
         loops
     }
 
-    /// Every maximal rectangle inside the region.
+    /// Every maximal rectangle inside the region, in coordinate order.
+    ///
+    /// One pass over the columns: `run[j]` is how many columns in a row, ending at this one, are
+    /// inside at row `j`. A rectangle ending at this column is as wide as the shortest run of its
+    /// rows, which the stack finds with the rows it spans; it is maximal when the next column does
+    /// not cover it. A pass costs the cells of the region's box; trying every pair of columns
+    /// costs its width over again, and a supply rail is as wide as the block.
     fn max_rects(&self) -> Vec<Rect> {
-        let (nx, ny) = (self.g.nx() as isize, self.g.ny() as isize);
-        let mut out = BTreeSet::new();
-        for i0 in 0..nx {
-            // rows covered in every column i0..=i1
-            let mut rows: Vec<bool> = (0..ny).map(|j| self.has(i0, j)).collect();
-            for i1 in i0..nx {
-                if i1 > i0 {
-                    for j in 0..ny {
-                        rows[j as usize] = rows[j as usize] && self.has(i1, j);
+        let (w, h) = (self.w, self.h);
+        let mut out = Vec::new();
+        let mut run = vec![0usize; h];
+        // rows of the next column outside the region, counted from the first row
+        let mut outside = vec![0usize; h + 1];
+        let mut stack: Vec<(usize, usize)> = Vec::new(); // (first row, run), runs increasing
+        for c in 0..w {
+            for j in 0..h {
+                run[j] = if self.inside[c * h + j] { run[j] + 1 } else { 0 };
+                outside[j + 1] = outside[j] + usize::from(c + 1 == w || !self.inside[(c + 1) * h + j]);
+            }
+            stack.clear();
+            for j in 0..=h {
+                let r = if j < h { run[j] } else { 0 };
+                let mut first = j;
+                while let Some(&(j0, t)) = stack.last() {
+                    if t <= r {
+                        break;
+                    }
+                    stack.pop();
+                    first = j0;
+                    if outside[j] > outside[j0] {
+                        let (i0, j0, i1, j1) = (self.i0 + c + 1 - t, self.j0 + j0, self.i0 + c + 1, self.j0 + j);
+                        out.push([self.g.xs[i0], self.g.ys[j0], self.g.xs[i1], self.g.ys[j1]]);
                     }
                 }
-                if !rows.iter().any(|&b| b) {
-                    break;
-                }
-                let mut j = 0;
-                while j < ny {
-                    if !rows[j as usize] {
-                        j += 1;
-                        continue;
-                    }
-                    let j0 = j;
-                    while j < ny && rows[j as usize] {
-                        j += 1;
-                    }
-                    let j1 = j - 1;
-                    let col_full = |c: isize| (j0..=j1).all(|r| self.has(c, r));
-                    if !col_full(i0 - 1) && !col_full(i1 + 1) {
-                        let g = self.g;
-                        out.insert([
-                            g.xs[i0 as usize],
-                            g.ys[j0 as usize],
-                            g.xs[i1 as usize + 1],
-                            g.ys[j1 as usize + 1],
-                        ]);
-                    }
+                if r > 0 && stack.last().is_none_or(|&(_, t)| t < r) {
+                    stack.push((first, r));
                 }
             }
         }
-        out.into_iter().collect()
+        out.sort_unstable();
+        out
     }
 }
 
@@ -466,7 +542,7 @@ fn merge(rects: &[Rect]) -> (Vec<Loops>, Vec<Vec<Rect>>) {
         for comp in g.components() {
             let (i, j) = comp[0];
             let at = (g.xs[i], g.ys[j]);
-            let r = Region { g: &g, cells: comp.into_iter().collect() };
+            let r = Region::new(&g, comp);
             polys.push((at, r.loops(), r.max_rects()));
         }
     }
@@ -522,6 +598,24 @@ impl LayerModel {
         m
     }
 
+    /// The maximal rectangles touching `q`, in list order.
+    #[must_use]
+    pub fn rects_touching(&self, q: &Rect) -> Vec<usize> {
+        let bins = self.rect_bins.get_or_init(|| RectBins::new(self.rects.iter().map(|r| r.rect)));
+        let mut v = bins.near(q);
+        v.retain(|&k| intersects(&self.rects[k].rect, q));
+        v
+    }
+
+    /// The edges touching `q`, in list order.
+    #[must_use]
+    pub fn edges_touching(&self, q: &Rect) -> Vec<usize> {
+        let bins = self.edge_bins.get_or_init(|| RectBins::new(self.edges.iter().map(Edge::rect)));
+        let mut v = bins.near(q);
+        v.retain(|&k| intersects(&self.edges[k].rect(), q));
+        v
+    }
+
     /// The net of a pin.
     #[must_use]
     pub fn net_of(&self, pin: usize) -> usize {
@@ -537,6 +631,40 @@ mod tests {
         Shape { net, rect, fixed: false }
     }
 
+    /// The lookup grid is the full scan, in the same order: on scattered shapes, shapes in one
+    /// row, a wire across everything, and a query whose corners come reversed.
+    #[test]
+    fn a_grid_query_is_the_full_scan() {
+        let mut seed = 11u32;
+        let mut next = |n: i32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as i32 % n
+        };
+        let mut hits = 0;
+        for round in 0..60 {
+            let flat = round % 3 == 0;
+            let mut shapes: Vec<Shape> = (0..40)
+                .map(|k| {
+                    let (x, y) = (next(2000) - 1000, if flat { 0 } else { next(2000) - 1000 });
+                    s(k, [x, y, x + 1 + next(60), y + 1 + next(60)])
+                })
+                .collect();
+            shapes.push(s(40, [-1500, 10, 1500, 14]));
+            let m = LayerModel::build(&shapes);
+            for _ in 0..80 {
+                let (x, y) = (next(2400) - 1200, next(2400) - 1200);
+                let q = [x, y, x + next(300) - 60, y + next(300) - 60];
+                let rects: Vec<usize> = (0..m.rects.len()).filter(|&k| intersects(&m.rects[k].rect, &q)).collect();
+                let edges: Vec<usize> = (0..m.edges.len()).filter(|&k| intersects(&m.edges[k].rect(), &q)).collect();
+                hits += rects.len();
+                assert_eq!(m.rects_touching(&q), rects, "{q:?}");
+                assert_eq!(m.edges_touching(&q), edges, "{q:?}");
+            }
+        }
+        assert!(hits > 500, "{hits}");
+        assert!(LayerModel::default().rects_touching(&[0, 0, 9, 9]).is_empty());
+    }
+
     /// Grouping first changes the cost, not the result: the same polygons, in the same order, as
     /// one grid over every rectangle.
     #[test]
@@ -544,7 +672,7 @@ mod tests {
         let whole = |rects: &[Rect]| -> (Vec<Loops>, Vec<Vec<Rect>>) {
             let g = Grid::new(rects);
             let comps = g.components();
-            comps.into_iter().map(|c| Region { g: &g, cells: c.into_iter().collect() }).map(|r| (r.loops(), r.max_rects())).unzip()
+            comps.into_iter().map(|c| Region::new(&g, c)).map(|r| (r.loops(), r.max_rects())).unzip()
         };
         let mut seed = 7u32;
         let mut next = |n: i32| {
@@ -564,6 +692,77 @@ mod tests {
             several += usize::from(got.0.len() > 2);
         }
         assert!(several > 100, "most cases have several polygons: {several}");
+    }
+
+    /// The one pass over the columns finds the rectangles that trying every pair of columns finds,
+    /// on regions with holes, notches and arms.
+    #[test]
+    fn maximal_rectangles_are_those_of_every_pair_of_columns() {
+        let pairs = |r: &Region| -> Vec<Rect> {
+            let (nx, ny) = (r.g.nx() as isize, r.g.ny() as isize);
+            let mut out = BTreeSet::new();
+            for i0 in 0..nx {
+                // rows covered in every column i0..=i1
+                let mut rows: Vec<bool> = (0..ny).map(|j| r.has(i0, j)).collect();
+                for i1 in i0..nx {
+                    if i1 > i0 {
+                        for j in 0..ny {
+                            rows[j as usize] = rows[j as usize] && r.has(i1, j);
+                        }
+                    }
+                    if !rows.iter().any(|&b| b) {
+                        break;
+                    }
+                    let mut j = 0;
+                    while j < ny {
+                        if !rows[j as usize] {
+                            j += 1;
+                            continue;
+                        }
+                        let j0 = j;
+                        while j < ny && rows[j as usize] {
+                            j += 1;
+                        }
+                        let j1 = j - 1;
+                        let col_full = |c: isize| (j0..=j1).all(|j| r.has(c, j));
+                        if !col_full(i0 - 1) && !col_full(i1 + 1) {
+                            let g = r.g;
+                            out.insert([
+                                g.xs[i0 as usize],
+                                g.ys[j0 as usize],
+                                g.xs[i1 as usize + 1],
+                                g.ys[j1 as usize + 1],
+                            ]);
+                        }
+                    }
+                }
+            }
+            out.into_iter().collect()
+        };
+        let mut seed = 3u32;
+        let mut next = |n: i32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as i32 % n
+        };
+        let (mut regions, mut most) = (0, 0);
+        for round in 0..400 {
+            let n = 4 + round % 30;
+            let rects: Vec<Rect> = (0..n)
+                .map(|_| {
+                    let (x, y) = (next(16), next(10));
+                    [x, y, x + 1 + next(6), y + 1 + next(4)]
+                })
+                .collect();
+            let g = Grid::new(&rects);
+            for c in g.components() {
+                let r = Region::new(&g, c);
+                let got = r.max_rects();
+                assert_eq!(got, pairs(&r), "{rects:?}");
+                regions += 1;
+                most = most.max(got.len());
+            }
+        }
+        assert!(regions > 400 && most > 10, "{regions} {most}");
     }
 
     /// A T: its maximal rectangles are the bar and the full-height stem; its boundary is one

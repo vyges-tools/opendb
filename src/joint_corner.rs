@@ -191,7 +191,7 @@ fn has_joint_at(model: &LayerModel, e: usize, v: Point, con: &JointCornerDbu) ->
         return false;
     }
     let horizontal = ed.low.1 == ed.high.1;
-    model.rects.iter().filter(|r| r.pin == ed.pin).any(|r| {
+    model.rects_touching(&[v.0, v.1, v.0, v.1]).into_iter().map(|k| &model.rects[k]).filter(|r| r.pin == ed.pin).any(|r| {
         let q = r.rect;
         let corner = (v.0 == q[0] || v.0 == q[2]) && (v.1 == q[1] || v.1 == q[3]);
         let (w, h) = (q[2] - q[0], q[3] - q[1]);
@@ -241,10 +241,15 @@ pub fn in_quadrant(a: &JointCornerAt, b: Point) -> bool {
 /// The rule on one mask's model: every pair of facing joint corners closer than the spacing
 /// (Euclidean, strict) is a marker, its box spanned by the two corners.
 pub fn check_joint_corner_spacing(model: &LayerModel, con: &JointCornerDbu, ci: usize, out: &mut BTreeSet<Marker>) {
-    let corners = joint_corners(model, con);
+    // by x, so that a corner is read against those within the spacing only; the markers are a set
+    let mut corners = joint_corners(model, con);
+    corners.sort_by_key(|c| c.at);
     let s2 = i64::from(con.spacing) * i64::from(con.spacing);
     for (i, a) in corners.iter().enumerate() {
         for b in &corners[i + 1..] {
+            if b.at.0 - a.at.0 >= con.spacing {
+                break;
+            }
             if !in_quadrant(a, b.at) || !in_quadrant(b, a.at) {
                 continue;
             }
