@@ -25,7 +25,8 @@
 //! Interpretations (the text leaves these open; no oracle decides them; each pinned in a test):
 //! * **EOL edge**: a boundary edge of the merged metal shorter than `eolWidth` (strict, "less
 //!   than") with both corners convex. An edge on the check window's clip line is the clip's and
-//!   never counts.
+//!   never counts. Some foundry decks ask more of a line end: both sides beside it at least a given length.
+//!   [`check_eol_enclosures_with`] takes that length (0: the property's own reading).
 //! * **A cut edge is on an EOL edge** when, along some stretch of the cut edge, the metal reaches
 //!   outward (perpendicular to the edge) exactly to an EOL edge facing the same way that overlaps
 //!   that stretch with positive length. The overhang is that reach.
@@ -220,6 +221,8 @@ pub struct RuleDbu {
     pub eol_width: i32,
     pub overhang: i32,
     pub exact: Option<i32>,
+    /// Shortest side an EOL edge may have beside it; 0 asks nothing (the property states none).
+    pub min_side: i32,
 }
 
 impl RuleDbu {
@@ -324,6 +327,7 @@ pub fn resolve(
             eol_width: dbu(r.eol_width, per_um),
             overhang: dbu(r.overhang, per_um),
             exact: r.exact.map(|e| dbu(e, per_um)),
+            min_side: 0,
         });
     }
     LayerRules {
@@ -380,9 +384,10 @@ pub fn edge_pieces(cut: &Rect, edge: CutEdge, rects: &[Rect]) -> Option<Vec<Piec
 
 /// Whether the metal boundary at `piece.reach` beyond a cut edge, over the piece's stretch of it,
 /// is an EOL edge: a boundary edge facing the same way, on that line, overlapping the stretch with
-/// positive length, shorter than `eol_width`, both corners convex, and not on the clip `window`.
+/// positive length, shorter than `eol_width`, both corners convex, both sides beside it at least
+/// `min_side` long, and not on the clip `window`.
 #[must_use]
-pub fn eol_edge_at(model: &LayerModel, window: &Rect, cut: &Rect, edge: CutEdge, piece: &Piece, eol_width: i32) -> bool {
+pub fn eol_edge_at(model: &LayerModel, window: &Rect, cut: &Rect, edge: CutEdge, piece: &Piece, eol_width: i32, min_side: i32) -> bool {
     let Piece { a, b, reach: dist } = *piece;
     let (out, line) = match edge {
         CutEdge::W => ((-1, 0), cut[0] - dist),
@@ -408,6 +413,7 @@ pub fn eol_edge_at(model: &LayerModel, window: &Rect, cut: &Rect, edge: CutEdge,
             && e.len() < eol_width
             && turns_left(&model.edges[e.prev], e)
             && turns_left(e, &model.edges[e.next])
+            && model.edges[e.prev].len().min(model.edges[e.next].len()) >= min_side
     })
 }
 
@@ -417,7 +423,7 @@ pub fn check_edge(model: &LayerModel, window: &Rect, cut: &Rect, edge: CutEdge, 
     pieces
         .iter()
         .filter(|p| rule.fails(p.reach))
-        .filter(|p| eol_edge_at(model, window, cut, edge, p, rule.eol_width))
+        .filter(|p| eol_edge_at(model, window, cut, edge, p, rule.eol_width, rule.min_side))
         .map(|p| p.reach)
         .min()
 }
@@ -470,7 +476,7 @@ impl EolFinding {
 /// layer's metal. Returns the cuts at least one rule applied to, and the findings.
 ///
 /// Per cut the metal is clipped to the cut grown by the farthest any rule looks (its overhang,
-/// exact overhang and EOL width) plus one: an edge clipped short at the window keeps at least that
+/// exact overhang, EOL width and side length) plus one: an edge clipped short at the window keeps at least that
 /// much length, so it is never taken for an EOL edge, and a reach cut short there passes.
 #[must_use]
 pub fn check_layer(rules: &LayerRules, metal_layer: &str, cuts: &[Cut], metal: &[Rect]) -> (usize, Vec<EolFinding>) {
@@ -479,7 +485,7 @@ pub fn check_layer(rules: &LayerRules, metal_layer: &str, cuts: &[Cut], metal: &
     if here.is_empty() {
         return (0, findings);
     }
-    let reach = here.iter().map(|r| r.overhang.max(r.exact.unwrap_or(0)).max(r.eol_width)).max().unwrap_or(0) + 1;
+    let reach = here.iter().map(|r| r.overhang.max(r.exact.unwrap_or(0)).max(r.eol_width).max(r.min_side)).max().unwrap_or(0) + 1;
     let grid = Grid::new(metal, i64::from(reach.max(1)) * 8);
     let mut checked = 0;
     for c in cuts {
@@ -604,9 +610,19 @@ pub fn read_rules(db: &Db) -> Result<Vec<LayerRules>> {
 /// cuts, and per metal layer a rule holds on, that layer's metal, and check them
 /// ([`check_layer`]). Without a block only the rules are read.
 pub fn check_eol_enclosures(db: &Db) -> Result<Report> {
+    check_eol_enclosures_with(db, 0.0)
+}
+
+/// [`check_eol_enclosures`], an EOL edge also needing both sides beside it at least `min_side`
+/// microns long.
+pub fn check_eol_enclosures_with(db: &Db, min_side: f64) -> Result<Report> {
+    let min_side = dbu(min_side, f64::from(db.dbu_per_micron()));
     let has_block = !db.block_name().is_empty();
     let mut rep = Report { has_block, ..Report::default() };
-    for rules in read_rules(db)? {
+    for mut rules in read_rules(db)? {
+        for r in &mut rules.rules {
+            r.min_side = min_side;
+        }
         let mut lr = LayerReport { rules, ..LayerReport::default() };
         if has_block && !lr.rules.rules.is_empty() {
             let cuts = collect_cuts(db, i64::from(db.layer_get_number(&lr.rules.cut_layer)))?;
@@ -640,6 +656,7 @@ mod tests {
             eol_width: eol,
             overhang: o,
             exact,
+            min_side: 0,
         }
     }
 
@@ -812,10 +829,24 @@ mod tests {
         // y = 100 only is beside it, a stretch overlapping it by 10 is on it
         let m = LayerModel::build(&[Shape { net: 0, rect: wire, fixed: false }]);
         let win = [-1000, -1000, 1000, 1000];
-        assert!(!eol_edge_at(&m, &win, &[320, 100, 380, 140], CutEdge::E, &Piece { a: 100, b: 140, reach: 20 }, 150));
-        assert!(eol_edge_at(&m, &win, &[320, 90, 380, 140], CutEdge::E, &Piece { a: 90, b: 140, reach: 20 }, 150));
-        assert!(!eol_edge_at(&m, &win, &[320, 90, 380, 140], CutEdge::W, &Piece { a: 90, b: 140, reach: 20 }, 150), "faces the other way");
-        assert!(!eol_edge_at(&m, &win, &[320, 90, 380, 140], CutEdge::E, &Piece { a: 90, b: 140, reach: 21 }, 150), "not on that line");
+        assert!(!eol_edge_at(&m, &win, &[320, 100, 380, 140], CutEdge::E, &Piece { a: 100, b: 140, reach: 20 }, 150, 0));
+        assert!(eol_edge_at(&m, &win, &[320, 90, 380, 140], CutEdge::E, &Piece { a: 90, b: 140, reach: 20 }, 150, 0));
+        assert!(!eol_edge_at(&m, &win, &[320, 90, 380, 140], CutEdge::W, &Piece { a: 90, b: 140, reach: 20 }, 150, 0), "faces the other way");
+        assert!(!eol_edge_at(&m, &win, &[320, 90, 380, 140], CutEdge::E, &Piece { a: 90, b: 140, reach: 21 }, 150, 0), "not on that line");
+    }
+
+    /// Rule (min_side, from rule decks, not the property): a line end is one only with both sides beside it at
+    /// least that long. A 20-long tip on a wider wire is an end for 20 and none for 21; a plain wire's end
+    /// stays one, its sides being cut short only by the window, which reaches past min_side.
+    #[test]
+    fn a_tip_with_a_short_side_is_no_end() {
+        let with = |min_side| RuleDbu { min_side, ..rule(EdgeKind::All, 101, 50, None, None) };
+        let tip = [[0, -40, 380, 100], [380, 0, 400, 100]];
+        let cut = [320, 30, 380, 70];
+        assert_eq!(run(with(0), cut, &tip), vec![(CutEdge::E, 20)]);
+        assert_eq!(run(with(20), cut, &tip), vec![(CutEdge::E, 20)], "the side is exactly that long");
+        assert!(run(with(21), cut, &tip).is_empty());
+        assert_eq!(run(with(500), cut, &[[-5000, 0, 400, 100]]), vec![(CutEdge::E, 20)]);
     }
 
     /// The window: a long wire edge cut short by the clip is never an EOL edge, however near the
@@ -832,7 +863,7 @@ mod tests {
         assert!(run(shallow, [0, 30, 60, 70], &[[-100_000, 0, 100_000, 80]]).is_empty());
         let edges = LayerModel::build(&[Shape { net: 0, rect: [-151, 0, 211, 100], fixed: false }]);
         let win = [-151, -121, 211, 221];
-        assert!(!eol_edge_at(&edges, &win, &[0, 30, 60, 70], CutEdge::E, &Piece { a: 30, b: 70, reach: 151 }, 150), "clip edge");
+        assert!(!eol_edge_at(&edges, &win, &[0, 30, 60, 70], CutEdge::E, &Piece { a: 30, b: 70, reach: 151 }, 150, 0), "clip edge");
     }
 
     /// Per piece: a cut whose E edge is half under a short step (at 10) and half under a long run

@@ -141,12 +141,13 @@ commands:
                       not checked with its clause; without a block only the rules are read (report).
 
   check-eol-enclosure       (--input <f.odb> | --lef <tech.lef> [--lef <cells.lef>]... [--def <f.def>])
-                            [--report <f.json>] [--fail-on-findings]
+                            [--min-side <um>] [--report <f.json>] [--fail-on-findings]
                       LEF58 EOLENCLOSURE rules of the cut layers, read from the layer's own LEF text:
                       the overhang of every routed and special-wire cut onto an end-of-line edge of
                       the metal below and/or above (all edges, or SHORTEDGEONLY / LONGEDGEONLY, with
                       an exact overhang); every other form listed as not checked with its clause;
-                      without a block only the rules are read (report).
+                      without a block only the rules are read (report). --min-side: an
+                      edge with a shorter side beside it is no line end.
 
   check-prl-two-sides       (--input <f.odb> | --lef <tech.lef> [--lef <cells.lef>]... [--def <f.def>])
                             [--report <f.json>] [--fail-on-findings]
@@ -2855,6 +2856,7 @@ const CHECK_EOL_ENCLOSURE_DESCRIBE: &str = r#"{
     { "name": "--lef", "kind": "input", "type": "path", "required": false, "repeatable": true, "description": "tech LEF, then cell LEFs, read into a new database" },
     { "name": "--def", "kind": "input", "type": "path", "required": false, "description": "DEF read after the --lef files; without it only the rules are read" },
     { "name": "--report", "kind": "output", "type": "path", "required": false, "description": "write the JSON report here as well as to stdout" },
+    { "name": "--min-side", "kind": "option", "type": "number", "required": false, "description": "shortest side, in microns, a line end may have beside it; a shorter one makes it no line end (default 0: any)" },
     { "name": "--fail-on-findings", "kind": "flag", "type": "bool", "required": false, "description": "exit 1 when anything is reported" }
   ]
 }"#;
@@ -2865,12 +2867,20 @@ fn check_eol_enclosure(mut args: impl Iterator<Item = String>) -> Result<(), Fai
     let (mut input, mut def, mut report) = (None, None, None);
     let mut lefs: Vec<String> = Vec::new();
     let mut fail_on_findings = false;
+    let mut min_side = 0.0_f64;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--input" | "-i" => input = args.next(),
             "--lef" => lefs.push(args.next().ok_or("check-eol-enclosure: --lef needs a path")?),
             "--def" => def = args.next(),
             "--report" => report = args.next(),
+            "--min-side" => {
+                min_side = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+                    .ok_or("check-eol-enclosure: --min-side needs a length in microns, 0 or more")?;
+            }
             "--fail-on-findings" => fail_on_findings = true,
             "--describe" => {
                 println!("{CHECK_EOL_ENCLOSURE_DESCRIBE}");
@@ -2878,7 +2888,7 @@ fn check_eol_enclosure(mut args: impl Iterator<Item = String>) -> Result<(), Fai
             }
             "-h" | "--help" => {
                 diag!("usage: vyges-opendb check-eol-enclosure (--input <f.odb> | --lef <tech.lef> [--lef <cells.lef>]... [--def <f.def>])\n\
-                       \x20                                 [--report <f.json>] [--fail-on-findings]");
+                       \x20                                 [--min-side <um>] [--report <f.json>] [--fail-on-findings]");
                 return Ok(());
             }
             other => return Err(format!("check-eol-enclosure: unknown argument: {other}").into()),
@@ -2898,7 +2908,7 @@ fn check_eol_enclosure(mut args: impl Iterator<Item = String>) -> Result<(), Fai
         }
         _ => return Err("check-eol-enclosure: give --input <f.odb>, or --lef ... [--def <f.def>]".into()),
     };
-    let rep = vyges_opendb::eol_enclosure::check_eol_enclosures(&db)?;
+    let rep = vyges_opendb::eol_enclosure::check_eol_enclosures_with(&db, min_side)?;
     // Clause and count only: the statement text is the technology's and stays out of the log.
     for l in &rep.layers {
         let mut by_clause: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
@@ -2927,6 +2937,7 @@ fn check_eol_enclosure(mut args: impl Iterator<Item = String>) -> Result<(), Fai
         "tool": "vyges-opendb",
         "command": "check-eol-enclosure",
         "status": status,
+        "min_side_um": min_side,
         "rules_checked": rep.rules_checked(),
         "rules_not_checked": rep.not_checked_by_clause(),
         "layers": rep.layers.iter().map(|l| serde_json::json!({
